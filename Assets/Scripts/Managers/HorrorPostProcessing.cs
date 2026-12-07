@@ -28,8 +28,8 @@ public class HorrorPostProcessing : MonoBehaviour
     [Range(0f, 1f)]    [SerializeField] private float baseVignetteIntensity = 0.18f;
     [Range(-50f, 50f)] [SerializeField] private float baseSaturation = -2f;
     [Range(0f, 60f)]   [SerializeField] private float baseContrast = 8f;
-    [Range(0f, 1f)]    [SerializeField] private float baseFilmGrain = 0.12f;
-    [Range(0f, 1f)]    [SerializeField] private float baseChromaticAberration = 0.08f;
+    [Range(0f, 1f)]    [SerializeField] private float baseFilmGrain = 0.055f;
+    [Range(0f, 1f)]    [SerializeField] private float baseChromaticAberration = 0.025f;
 
     // Component References
     private Volume volume;
@@ -238,7 +238,7 @@ public class HorrorPostProcessing : MonoBehaviour
 
         motionBlur.active = true;
         motionBlur.quality.Override(MotionBlurQuality.Medium);
-        motionBlur.intensity.Override(0.32f);
+        motionBlur.intensity.Override(0.08f);
     }
 
     private void ConfigureSplitToning()
@@ -248,8 +248,8 @@ public class HorrorPostProcessing : MonoBehaviour
 
         splitToning.active = true;
         // Soft blue in shadows, warm amber in highlights
-        splitToning.shadows.Override(new Color(0.30f, 0.38f, 0.50f, 1.0f));
-        splitToning.highlights.Override(new Color(0.98f, 0.80f, 0.52f, 1.0f));
+        splitToning.shadows.Override(new Color(0.43f, 0.47f, 0.53f, 1.0f));
+        splitToning.highlights.Override(new Color(0.57f, 0.53f, 0.48f, 1.0f));
         splitToning.balance.Override(10f);
     }
 

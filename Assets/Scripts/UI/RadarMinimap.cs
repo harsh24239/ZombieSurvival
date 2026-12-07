@@ -1,286 +1,179 @@
-using UnityEngine;
-using UnityEngine.UI;
 using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.UI;
 
-/// <summary>
-/// Circular radar minimap that shows:
-///   • Player at centre (white dot)
-///   • Zombie blips (red dots, scale by variant)
-///   • North indicator
-///   • Range ring every 25 m
-///
-/// Bootstrapped automatically by GameHUDUI — no manual setup required.
-/// </summary>
+/// <summary>Shows the district layout, landmarks, and nearby threats on a north-up map.</summary>
 public class RadarMinimap : MonoBehaviour
 {
-    // ── Config ─────────────────────────────────────────────────────
-    private const float RadarWorldRadius = 70f;   // world metres shown
-    private const float RadarUIPx        = 130f;  // radius of the UI disk in px
-    private const float BlipSize         = 9f;    // zombie blip diameter px
-    private const float PlayerDotSize    = 11f;
+    private const float CompactSize = 184f;
+    private const float ExpandedScale = 2.15f;
+    private const float ThreatRange = 55f;
 
-    // ── UI root ───────────────────────────────────────────────────
-    private RectTransform radarRoot;
-    private RectTransform playerDot;
-
-    // ── Blip pool ─────────────────────────────────────────────────
-    private class Blip { public Image img; public RectTransform rt; }
-    private readonly List<Blip> blipPool = new List<Blip>();
-    private Material blipRedMat, blipTankMat, blipRunnerMat;
-
-    // ── References ────────────────────────────────────────────────
-    private Transform playerTrans;
-    private Camera    mainCam;
-
-    // ─────────────────────────────────────────────────────────────
-    //  LIFECYCLE
-    // ─────────────────────────────────────────────────────────────
+    private readonly List<Image> blips = new();
+    private readonly List<Text> landmarkLabels = new();
+    private RectTransform panel, map, playerMarker;
+    private Image objectiveMarker, wagonMarker;
+    private Transform player;
+    private ProceduralMapGenerator district;
+    private DistrictExpedition expedition;
+    private float nextBlipUpdate;
+    private bool expanded;
+    private bool landmarksPlaced;
 
     private void Start()
     {
-        PlayerHealth ph = FindAnyObjectByType<PlayerHealth>();
-        playerTrans = ph != null ? ph.transform : null;
-        mainCam     = Camera.main;
+        player = FindAnyObjectByType<PlayerHealth>()?.transform;
+        district = FindAnyObjectByType<ProceduralMapGenerator>();
+        expedition = district != null ? district.GetComponent<DistrictExpedition>() : null;
+        Canvas canvas = FindAnyObjectByType<GameHUDUI>()?.HudCanvas;
+        if (player == null || district == null || canvas == null) return;
 
-        // Find or create a Canvas to attach to
-        Canvas canvas = FindAnyObjectByType<Canvas>();
-        if (canvas == null)
+        panel = new GameObject("District Map").AddComponent<RectTransform>();
+        panel.SetParent(canvas.transform, false);
+        panel.sizeDelta = new Vector2(CompactSize + 18f, CompactSize + 47f);
+        panel.gameObject.AddComponent<Image>().color = new Color(0.035f, 0.06f, 0.075f, 0.94f);
+        SetExpanded(false);
+
+        map = MakeImage("Street Grid", panel, new Color(0.12f, 0.17f, 0.19f),
+            Vector2.one * CompactSize, new Vector2(0f, -3f)).rectTransform;
+        MakeLabel("DISTRICT MAP", panel, new Vector2(-35f, CompactSize * 0.5f + 11f), 12);
+        MakeLabel("N", panel, new Vector2(78f, CompactSize * 0.5f + 11f), 12);
+        MakeLabel("M  Expand / close", panel, new Vector2(0f, -CompactSize * 0.5f - 14f), 10);
+
+        int columns = Mathf.RoundToInt(district.Width / district.BlockSize);
+        int rows = Mathf.RoundToInt(district.Depth / district.BlockSize);
+        Color street = new Color(0.27f, 0.33f, 0.34f);
+        for (int x = 0; x < columns; x++)
         {
-            GameObject cgo = new GameObject("RadarCanvas");
-            canvas = cgo.AddComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            cgo.AddComponent<CanvasScaler>();
-            cgo.AddComponent<GraphicRaycaster>();
+            if (district.IsRoadColumn(x))
+                MakeImage("North–South Street", map, street, new Vector2(CompactSize / columns * 0.7f, CompactSize),
+                    new Vector2(((x + 0.5f) / columns - 0.5f) * CompactSize, 0f));
+        }
+        for (int z = 0; z < rows; z++)
+        {
+            if (district.IsRoadRow(z))
+                MakeImage("East–West Street", map, street, new Vector2(CompactSize, CompactSize / rows * 0.7f),
+                    new Vector2(0f, ((z + 0.5f) / rows - 0.5f) * CompactSize));
         }
 
-        BuildUI(canvas.transform);
-        CreateBlipMaterials();
+        playerMarker = MakeLabel("▲", map, Vector2.zero, 17).rectTransform;
+        if (expedition != null)
+        {
+            objectiveMarker = MakeImage("Current objective", map, new Color(1f, 0.76f, 0.30f), Vector2.one * 10f, Vector2.zero);
+            objectiveMarker.rectTransform.localRotation = Quaternion.Euler(0f, 0f, 45f);
+            wagonMarker = MakeImage("Driveable wagon", map, new Color(0.42f, 0.81f, 1f), new Vector2(5f, 8f), Vector2.zero);
+        }
+    }
+
+    private void AddLandmarks()
+    {
+        if (landmarksPlaced || district.Landmarks.Count == 0) return;
+
+        foreach (KeyValuePair<string, Vector3> landmark in district.Landmarks)
+        {
+            Vector2 location = MapPosition(landmark.Value);
+            MakeImage(landmark.Key, map, new Color(0.98f, 0.73f, 0.36f), Vector2.one * 5f, location);
+            float labelHeight = landmark.Key is "TRANSIT PLAZA" or "DELIVERY COURT" ? 17f : 7f;
+            Text label = MakeLabel(landmark.Key, map, location + Vector2.up * labelHeight, 7);
+            label.gameObject.SetActive(expanded);
+            landmarkLabels.Add(label);
+        }
+        playerMarker.SetAsLastSibling();
+        landmarksPlaced = true;
     }
 
     private void LateUpdate()
     {
-        if (playerTrans == null) return;
+        if (map == null || player == null) return;
+        AddLandmarks();
+        if (Time.timeScale > 0f && Keyboard.current?.mKey.wasPressedThisFrame == true)
+            SetExpanded(!expanded);
 
-        UpdateBlips();
-        RotateNorthArrow();
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    //  BUILD UI
-    // ─────────────────────────────────────────────────────────────
-
-    void BuildUI(Transform canvasParent)
-    {
-        Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
-        float total = RadarUIPx * 2f + 20f;
-
-        // ── Root panel ────────────────────────────────────────────
-        GameObject rootGO = new GameObject("RadarMinimap");
-        rootGO.transform.SetParent(canvasParent, false);
-        radarRoot = rootGO.AddComponent<RectTransform>();
-        // Bottom-right corner
-        radarRoot.anchorMin = new Vector2(1f, 0f);
-        radarRoot.anchorMax = new Vector2(1f, 0f);
-        radarRoot.pivot     = new Vector2(1f, 0f);
-        radarRoot.anchoredPosition = new Vector2(-14f, 14f);
-        radarRoot.sizeDelta = new Vector2(total, total);
-
-        // ── Outer dark ring ───────────────────────────────────────
-        MakeCircle("RadarBG", radarRoot, new Color(0.04f, 0.04f, 0.05f, 0.88f),
-            RadarUIPx * 2f + 12f, unlit);
-
-        // ── Red border ring ───────────────────────────────────────
-        MakeRing("RadarBorder", radarRoot, new Color(0.65f, 0.06f, 0.06f, 0.90f),
-            RadarUIPx * 2f + 12f, RadarUIPx * 2f, unlit);
-
-        // ── Inner range rings ─────────────────────────────────────
-        for (int i = 1; i <= 2; i++)
+        playerMarker.anchoredPosition = MapPosition(player.position);
+        playerMarker.localRotation = Quaternion.Euler(0f, 0f, -player.eulerAngles.y);
+        if (objectiveMarker != null)
         {
-            float frac = i / 2.5f;
-            MakeRing("RangeRing_" + i, radarRoot,
-                new Color(0.30f, 0.30f, 0.30f, 0.22f),
-                RadarUIPx * 2f * frac + 2f, RadarUIPx * 2f * frac - 1f, unlit);
+            bool hasGoal = expedition.TryGetObjectiveLocation(out Vector3 goal);
+            objectiveMarker.enabled = hasGoal;
+            if (hasGoal) objectiveMarker.rectTransform.anchoredPosition = MapPosition(goal);
+            DistrictVehicle wagon = expedition.Wagon;
+            wagonMarker.enabled = wagon != null && !wagon.HasDriver;
+            if (wagonMarker.enabled) wagonMarker.rectTransform.anchoredPosition = MapPosition(wagon.transform.position);
         }
 
-        // ── Cross-hair lines ──────────────────────────────────────
-        MakeRect("CrossH", radarRoot, new Color(0.25f,0.25f,0.25f,0.22f),
-            new Vector2(RadarUIPx*2f, 1.5f), Vector2.zero, unlit);
-        MakeRect("CrossV", radarRoot, new Color(0.25f,0.25f,0.25f,0.22f),
-            new Vector2(1.5f, RadarUIPx*2f), Vector2.zero, unlit);
-
-        // ── North arrow ───────────────────────────────────────────
-        GameObject na = MakeRect("NorthArrow", radarRoot,
-            new Color(0.85f, 0.85f, 0.85f, 0.80f),
-            new Vector2(4f, 20f), new Vector2(0f, RadarUIPx - 10f), unlit);
-        // "N" label
-        GameObject nlabel = new GameObject("NLabel");
-        nlabel.transform.SetParent(radarRoot, false);
-        Text nt = nlabel.AddComponent<Text>();
-        nt.font      = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        nt.text      = "N";
-        nt.fontSize  = 11;
-        nt.fontStyle = FontStyle.Bold;
-        nt.color     = new Color(0.85f, 0.85f, 0.85f, 0.90f);
-        nt.alignment = TextAnchor.MiddleCenter;
-        RectTransform nrt = nlabel.GetComponent<RectTransform>();
-        nrt.anchoredPosition = new Vector2(0f, RadarUIPx - 5f);
-        nrt.sizeDelta        = new Vector2(14f, 14f);
-
-        // ── Player centre dot ─────────────────────────────────────
-        GameObject pdGO = MakeCircle("PlayerDot", radarRoot,
-            new Color(0.95f, 0.95f, 0.95f, 1f), PlayerDotSize, unlit);
-        playerDot = pdGO.GetComponent<RectTransform>();
-
-        // ── "RADAR" label ─────────────────────────────────────────
-        GameObject lbl = new GameObject("RadarLabel");
-        lbl.transform.SetParent(radarRoot, false);
-        Text lt = lbl.AddComponent<Text>();
-        lt.font      = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        lt.text      = "RADAR";
-        lt.fontSize  = 9;
-        lt.fontStyle = FontStyle.Bold;
-        lt.color     = new Color(0.55f, 0.55f, 0.55f, 0.75f);
-        lt.alignment = TextAnchor.MiddleCenter;
-        RectTransform lrt = lbl.GetComponent<RectTransform>();
-        lrt.anchoredPosition = new Vector2(0f, -(RadarUIPx - 8f));
-        lrt.sizeDelta        = new Vector2(50f, 14f);
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    //  BLIP UPDATE
-    // ─────────────────────────────────────────────────────────────
-
-    void UpdateBlips()
-    {
-        ZombieController[] zombies = FindObjectsByType<ZombieController>(FindObjectsInactive.Exclude);
-
-        // Ensure enough blips in pool
-        while (blipPool.Count < zombies.Length)
-            blipPool.Add(CreateBlip());
-
-        // Deactivate all, then reactivate what's needed
-        for (int i = 0; i < blipPool.Count; i++)
-            blipPool[i].img.gameObject.SetActive(false);
-
-        Vector3 playerPos = playerTrans.position;
-        float   playerYaw = playerTrans.eulerAngles.y; // for relative bearing
-
-        for (int i = 0; i < zombies.Length; i++)
+        if (Time.unscaledTime >= nextBlipUpdate)
         {
-            if (zombies[i] == null) continue;
-
-            Vector3 delta = zombies[i].transform.position - playerPos;
-            float   dist  = new Vector2(delta.x, delta.z).magnitude;
-            if (dist > RadarWorldRadius) continue;  // off radar
-
-            // World → radar-local (player-facing up)
-            float worldAngle = Mathf.Atan2(delta.x, delta.z) * Mathf.Rad2Deg;
-            float relAngle   = worldAngle - playerYaw;
-            float radAngle   = relAngle   * Mathf.Deg2Rad;
-
-            float normDist = Mathf.Clamp01(dist / RadarWorldRadius);
-            float px = Mathf.Sin(radAngle) * normDist * RadarUIPx;
-            float py = Mathf.Cos(radAngle) * normDist * RadarUIPx;
-
-            Blip b = blipPool[i];
-            b.img.gameObject.SetActive(true);
-            b.rt.anchoredPosition = new Vector2(px, py);
-
-            // Colour by variant
-            ZombieType t = zombies[i].Type;
-            b.img.color = t == ZombieType.Tank    ? new Color(0.70f, 0.15f, 0.80f) :
-                          t == ZombieType.Runner  ? new Color(1.00f, 0.45f, 0.10f) :
-                          t == ZombieType.Crawler ? new Color(0.10f, 0.80f, 0.80f) :
-                                                    new Color(0.90f, 0.08f, 0.08f);
-
-            // Blip size: tanks are bigger
-            float bSize = t == ZombieType.Tank ? BlipSize * 1.45f : BlipSize;
-            b.rt.sizeDelta = new Vector2(bSize, bSize);
+            nextBlipUpdate = Time.unscaledTime + 0.12f;
+            RefreshThreats();
         }
     }
 
-    Blip CreateBlip()
+    private void SetExpanded(bool value)
     {
-        Shader unlit = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
-        GameObject go = new GameObject("Blip");
-        go.transform.SetParent(radarRoot, false);
-        go.SetActive(false);
-
-        Image img = go.AddComponent<Image>();
-        img.color = new Color(0.9f, 0.08f, 0.08f);
-
-        RectTransform rt = go.GetComponent<RectTransform>();
-        rt.sizeDelta = new Vector2(BlipSize, BlipSize);
-        rt.anchoredPosition = Vector2.zero;
-
-        return new Blip { img = img, rt = rt };
+        expanded = value;
+        panel.anchorMin = panel.anchorMax = value ? new Vector2(0.5f, 0.5f) : Vector2.one;
+        panel.pivot = panel.anchorMin;
+        panel.anchoredPosition = value ? Vector2.zero : new Vector2(-24f, -22f);
+        panel.localScale = Vector3.one * (value ? ExpandedScale : 1f);
+        foreach (Text label in landmarkLabels)
+            label.gameObject.SetActive(value);
     }
 
-    void RotateNorthArrow()
+    private Vector2 MapPosition(Vector3 world)
     {
-        // The "N" arrow always points to world-north relative to player's facing
-        // (handled by the radar rotating with the player yaw above)
+        Vector3 offset = world - district.transform.position;
+        return new Vector2(offset.x / district.Width, offset.z / district.Depth) * CompactSize;
     }
 
-    void CreateBlipMaterials()
+    private void RefreshThreats()
     {
-        // Image colours are set per-frame; no separate materials needed
-    }
+        int visible = 0;
+        foreach (ZombieHealth enemy in FindObjectsByType<ZombieHealth>(FindObjectsInactive.Exclude))
+        {
+            if (enemy.IsDead || (enemy.transform.position - player.position).sqrMagnitude > ThreatRange * ThreatRange)
+                continue;
 
-    // ─────────────────────────────────────────────────────────────
-    //  UI HELPERS
-    // ─────────────────────────────────────────────────────────────
-
-    static GameObject MakeCircle(string name, RectTransform parent, Color col, float diameter, Shader unlit)
-    {
-        GameObject go = new GameObject(name);
-        go.transform.SetParent(parent, false);
-        Image img   = go.AddComponent<Image>();
-        img.color   = col;
-        // Use Unity's built-in circle sprite
-        img.sprite  = CreateCircleSprite();
-        RectTransform rt = go.GetComponent<RectTransform>();
-        rt.sizeDelta = new Vector2(diameter, diameter);
-        rt.anchoredPosition = Vector2.zero;
-        return go;
-    }
-
-    static GameObject MakeRing(string name, RectTransform parent, Color col,
-                                float outerD, float innerD, Shader unlit)
-    {
-        // Simulate a ring with a circle minus a smaller circle on top
-        GameObject outer = MakeCircle(name + "_Outer", parent, col, outerD, unlit);
-        MakeCircle(name + "_Inner", parent, new Color(0f,0f,0f,0f), innerD, unlit);
-        return outer;
-    }
-
-    static GameObject MakeRect(string name, RectTransform parent, Color col,
-                                Vector2 size, Vector2 pos, Shader unlit)
-    {
-        GameObject go = new GameObject(name);
-        go.transform.SetParent(parent, false);
-        Image img   = go.AddComponent<Image>();
-        img.color   = col;
-        RectTransform rt = go.GetComponent<RectTransform>();
-        rt.sizeDelta = size;
-        rt.anchoredPosition = pos;
-        return go;
-    }
-
-    static Sprite CreateCircleSprite()
-    {
-        // Build a small white circle texture at runtime
-        int res = 64;
-        Texture2D tex = new Texture2D(res, res, TextureFormat.RGBA32, false);
-        float cx = res * 0.5f, cy = res * 0.5f, r = res * 0.5f;
-        for (int y = 0; y < res; y++)
-            for (int x = 0; x < res; x++)
+            if (visible == blips.Count)
             {
-                float d = Mathf.Sqrt((x-cx)*(x-cx)+(y-cy)*(y-cy));
-                float a = Mathf.Clamp01(1f - Mathf.Max(0f, d - r + 1f));
-                tex.SetPixel(x, y, new Color(1f,1f,1f,a));
+                blips.Add(MakeImage("Enemy Blip", map, Color.white, Vector2.one * 5f, Vector2.zero));
+                playerMarker.SetAsLastSibling();
             }
-        tex.Apply();
-        return Sprite.Create(tex, new Rect(0,0,res,res), new Vector2(0.5f,0.5f));
+
+            Image marker = blips[visible++];
+            AnimatedZombieController zombie = enemy.GetComponent<AnimatedZombieController>();
+            marker.color = zombie != null && zombie.IsMonster
+                ? new Color(1f, 0.59f, 0.32f)
+                : new Color(1f, 0.30f, 0.29f);
+            marker.rectTransform.anchoredPosition = MapPosition(enemy.transform.position);
+            marker.gameObject.SetActive(true);
+        }
+        for (int i = visible; i < blips.Count; i++)
+            blips[i].gameObject.SetActive(false);
+    }
+
+    private static Image MakeImage(string name, RectTransform parent, Color color, Vector2 size, Vector2 position)
+    {
+        Image image = new GameObject(name).AddComponent<Image>();
+        image.transform.SetParent(parent, false);
+        image.raycastTarget = false;
+        image.color = color;
+        image.rectTransform.sizeDelta = size;
+        image.rectTransform.anchoredPosition = position;
+        return image;
+    }
+
+    private static Text MakeLabel(string value, RectTransform parent, Vector2 position, int size)
+    {
+        Text label = new GameObject(value).AddComponent<Text>();
+        label.transform.SetParent(parent, false);
+        label.text = value;
+        label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        label.fontSize = size;
+        label.alignment = TextAnchor.MiddleCenter;
+        label.raycastTarget = false;
+        label.rectTransform.sizeDelta = new Vector2(140f, size + 6f);
+        label.rectTransform.anchoredPosition = position;
+        return label;
     }
 }

@@ -2,6 +2,7 @@ using System.Collections;
 using UnityEngine;
 using UnityEngine.UI;
 
+[DefaultExecutionOrder(-90)]
 public class GameHUDUI : MonoBehaviour
 {
     [Header("UI Text References")]
@@ -24,7 +25,14 @@ public class GameHUDUI : MonoBehaviour
     [SerializeField] private Text summaryStatsText;
     [SerializeField] private Text summaryCountdownText;
 
+    public Canvas HudCanvas { get; private set; }
+
     private PlayerController playerController;
+    private PlayerHealth playerHealth;
+    private Text healthText;
+    private Text controlsText;
+    private const string WalkControls = "WASD Move   Shift Sprint   E Interact   F Light   M Map   1–3 Weapons   R Reload";
+    private const string DriveControls = "WASD Drive   Space Handbrake   H Horn   E Exit   M Map";
     private Coroutine bannerCoroutine;
     private Coroutine hitmarkerCoroutine;
     private Coroutine headshotCoroutine;
@@ -38,22 +46,12 @@ public class GameHUDUI : MonoBehaviour
     private void Awake()
     {
         EnsureCanvasAndUIElements();
-        EnsureScopeOverlay();
         EnsureSceneBootstrapper();
         EnsureWeaponSwitcher();
         EnsureGameOverScreen();
         EnsureRadarMinimap();
         EnsureHorrorPostProcessing();
         EnsurePlayerFlashlight();
-    }
-
-    private void EnsureScopeOverlay()
-    {
-        if (FindAnyObjectByType<ScopeOverlay>() == null)
-        {
-            GameObject scopeGO = new GameObject("ScopeOverlay_Auto");
-            scopeGO.AddComponent<ScopeOverlay>();
-        }
     }
 
     private void EnsureSceneBootstrapper()
@@ -113,6 +111,7 @@ public class GameHUDUI : MonoBehaviour
     private void Start()
     {
         playerController = FindAnyObjectByType<PlayerController>();
+        playerHealth = FindAnyObjectByType<PlayerHealth>();
 
         // Subscribe to unified weapon events (works for Pistol + Shotgun + AR)
         WeaponEvents.OnAmmoChanged        += HandleAmmoChanged;
@@ -121,10 +120,6 @@ public class GameHUDUI : MonoBehaviour
         WeaponEvents.OnAimStateChanged     += HandleAimStateChanged;
         WeaponEvents.OnHeadshotHit         += HandleHeadshotHit;
         WeaponEvents.OnWeaponSwitched      += HandleWeaponSwitched;
-
-        // Keep legacy PistolController subscriptions for backward compat
-        PistolController.OnHitTarget    += HandleHitTarget;
-        PistolController.OnHeadshotHit  += HandleHeadshotHit;
 
         ZombieSpawner.OnWaveStarted         += HandleWaveStarted;
         ZombieSpawner.OnWaveCompleted       += HandleWaveCompleted;
@@ -139,6 +134,9 @@ public class GameHUDUI : MonoBehaviour
         if (waveSummaryCardObj != null) waveSummaryCardObj.SetActive(false);
 
         BuildWeaponNameLabel();
+        waveText.text = "WAVE 01";
+        zombiesLeftText.text = "Wave incoming";
+        scoreKillsText.text = "0 kills   •   0 score";
     }
 
     private void OnDestroy()
@@ -149,9 +147,6 @@ public class GameHUDUI : MonoBehaviour
         WeaponEvents.OnAimStateChanged     -= HandleAimStateChanged;
         WeaponEvents.OnHeadshotHit         -= HandleHeadshotHit;
         WeaponEvents.OnWeaponSwitched      -= HandleWeaponSwitched;
-
-        PistolController.OnHitTarget   -= HandleHitTarget;
-        PistolController.OnHeadshotHit -= HandleHeadshotHit;
 
         ZombieSpawner.OnWaveStarted         -= HandleWaveStarted;
         ZombieSpawner.OnWaveCompleted       -= HandleWaveCompleted;
@@ -164,9 +159,26 @@ public class GameHUDUI : MonoBehaviour
     {
         if (playerController != null && staminaBarFill != null)
         {
-            staminaBarFill.fillAmount = playerController.CurrentStamina / playerController.MaxStamina;
+            float stamina = playerController.CurrentStamina / playerController.MaxStamina;
+            if (staminaBarFill.sprite != null && staminaBarFill.type == Image.Type.Filled)
+                staminaBarFill.fillAmount = stamina;
+            else
+                staminaBarFill.rectTransform.anchorMax = new Vector2(stamina, 1f);
         }
     }
+
+    private void LateUpdate()
+    {
+        if (playerHealth == null || healthText == null) return;
+
+        int health = Mathf.CeilToInt(playerHealth.CurrentHealth);
+        if (health == displayedHealth) return;
+        displayedHealth = health;
+        healthText.text = $"HEALTH   {health:000}";
+        healthText.color = health <= 25 ? new Color(1f, 0.38f, 0.33f) : Color.white;
+    }
+
+    private int displayedHealth = -1;
 
     private void HandleWeaponSwitched(string weaponName)
     {
@@ -176,8 +188,7 @@ public class GameHUDUI : MonoBehaviour
 
     private void BuildWeaponNameLabel()
     {
-        Canvas canvas = GetComponentInChildren<Canvas>(true);
-        if (canvas == null) canvas = FindAnyObjectByType<Canvas>();
+        Canvas canvas = HudCanvas;
         if (canvas == null) return;
 
         GameObject go = new GameObject("WeaponNameLabel");
@@ -194,8 +205,22 @@ public class GameHUDUI : MonoBehaviour
         rt.anchorMin = new Vector2(1f, 0f);
         rt.anchorMax = new Vector2(1f, 0f);
         rt.pivot     = new Vector2(1f, 0f);
-        rt.anchoredPosition = new Vector2(-20f, 80f);
+        rt.anchoredPosition = new Vector2(-24f, 68f);
         rt.sizeDelta = new Vector2(220f, 28f);
+    }
+
+    public void SetVehicleDisplay(bool driving)
+    {
+        if (crosshairImage != null) crosshairImage.enabled = !driving;
+        if (ammoText != null) ammoText.enabled = !driving;
+        if (weaponNameText != null) weaponNameText.enabled = !driving;
+        if (controlsText != null) controlsText.text = driving ? DriveControls : WalkControls;
+    }
+
+    public void SetExplorationDisplay()
+    {
+        waveText.text = "DISTRICT";
+        zombiesLeftText.text = "Scavenge supplies";
     }
 
     private void HandleWaveStarted(int wave)
@@ -315,7 +340,7 @@ public class GameHUDUI : MonoBehaviour
         {
             RectTransform rect = crosshairImage.rectTransform;
             rect.sizeDelta = isAiming ? new Vector2(3, 3) : new Vector2(6, 6);
-            crosshairImage.color = isAiming ? Color.green : new Color(1f, 1f, 1f, 0.8f);
+            crosshairImage.color = new Color(1f, 1f, 1f, isAiming ? 0.65f : 0.9f);
         }
     }
 
@@ -355,33 +380,44 @@ public class GameHUDUI : MonoBehaviour
     private void EnsureCanvasAndUIElements()
     {
         Canvas canvas = GetComponentInParent<Canvas>();
-        if (canvas == null) canvas = FindAnyObjectByType<Canvas>();
+        if (canvas == null && waveText != null)
+            canvas = waveText.GetComponentInParent<Canvas>();
 
         if (canvas == null)
         {
             GameObject canvasObj = new GameObject("HUDCanvas");
+            canvasObj.transform.SetParent(transform, false);
             canvas = canvasObj.AddComponent<Canvas>();
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvasObj.AddComponent<CanvasScaler>();
-            canvasObj.AddComponent<GraphicRaycaster>();
+            CanvasScaler scaler = canvasObj.AddComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1280f, 720f);
+            scaler.matchWidthOrHeight = 0.5f;
         }
 
+        HudCanvas = canvas;
         Font defaultFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         if (defaultFont == null) defaultFont = Font.CreateDynamicFontFromOSFont("Arial", 14);
 
+        healthText = CreateTextElement("Health", canvas.transform, new Vector2(24, 46),
+            Vector2.zero, Vector2.zero, TextAnchor.LowerLeft, 23, Color.white, defaultFont);
+        controlsText = CreateTextElement("Controls", canvas.transform, new Vector2(24, 10),
+            Vector2.zero, Vector2.zero, TextAnchor.LowerLeft, 13, new Color(0.80f, 0.84f, 0.85f), defaultFont);
+        controlsText.text = WalkControls;
+
         // Top-Left Panel
         if (waveText == null)
-            waveText = CreateTextElement("WaveText", canvas.transform, new Vector2(20, -20), new Vector2(0, 1), new Vector2(0, 1), TextAnchor.UpperLeft, 28, Color.yellow, defaultFont);
+            waveText = CreateTextElement("WaveText", canvas.transform, new Vector2(24, -22), new Vector2(0, 1), new Vector2(0, 1), TextAnchor.UpperLeft, 28, Color.yellow, defaultFont);
 
         if (zombiesLeftText == null)
-            zombiesLeftText = CreateTextElement("ZombiesLeftText", canvas.transform, new Vector2(20, -60), new Vector2(0, 1), new Vector2(0, 1), TextAnchor.UpperLeft, 20, Color.white, defaultFont);
+            zombiesLeftText = CreateTextElement("ZombiesLeftText", canvas.transform, new Vector2(24, -60), new Vector2(0, 1), new Vector2(0, 1), TextAnchor.UpperLeft, 20, Color.white, defaultFont);
 
         if (scoreKillsText == null)
-            scoreKillsText = CreateTextElement("ScoreKillsText", canvas.transform, new Vector2(20, -90), new Vector2(0, 1), new Vector2(0, 1), TextAnchor.UpperLeft, 18, Color.cyan, defaultFont);
+            scoreKillsText = CreateTextElement("ScoreKillsText", canvas.transform, new Vector2(24, -87), new Vector2(0, 1), new Vector2(0, 1), TextAnchor.UpperLeft, 18, Color.cyan, defaultFont);
 
         // Bottom-Right Ammo
         if (ammoText == null)
-            ammoText = CreateTextElement("AmmoText", canvas.transform, new Vector2(-30, 30), new Vector2(1, 0), new Vector2(1, 0), TextAnchor.LowerRight, 36, Color.white, defaultFont);
+            ammoText = CreateTextElement("AmmoText", canvas.transform, new Vector2(-24, 30), new Vector2(1, 0), new Vector2(1, 0), TextAnchor.LowerRight, 36, Color.white, defaultFont);
 
         // Top-Center Banner
         if (waveBannerText == null)
@@ -403,20 +439,6 @@ public class GameHUDUI : MonoBehaviour
             crosshairImage.color = new Color(1f, 1f, 1f, 0.8f);
         }
 
-        // Scope Vignette Frame
-        if (scopeVignetteImage == null)
-        {
-            GameObject scopeObj = new GameObject("ScopeVignette");
-            scopeObj.transform.SetParent(canvas.transform, false);
-            RectTransform rect = scopeObj.AddComponent<RectTransform>();
-            rect.anchorMin = Vector2.zero;
-            rect.anchorMax = Vector2.one;
-            rect.sizeDelta = Vector2.zero;
-            scopeVignetteImage = scopeObj.AddComponent<Image>();
-            scopeVignetteImage.color = new Color(0f, 0f, 0f, 0.45f);
-            scopeObj.SetActive(false);
-        }
-
         // Hitmarker
         if (hitmarkerImage == null)
         {
@@ -426,7 +448,18 @@ public class GameHUDUI : MonoBehaviour
             rect.anchoredPosition = Vector2.zero;
             rect.sizeDelta = new Vector2(18, 18);
             hitmarkerImage = hitObj.AddComponent<Image>();
-            hitmarkerImage.color = Color.red;
+            hitmarkerImage.color = Color.clear;
+            for (int i = 0; i < 4; i++)
+            {
+                var tick = new GameObject("Hit Tick").AddComponent<Image>();
+                tick.transform.SetParent(rect, false);
+                tick.color = new Color(1f, 0.76f, 0.52f);
+                tick.raycastTarget = false;
+                float angle = 45f + i * 90f;
+                tick.rectTransform.localRotation = Quaternion.Euler(0f, 0f, angle);
+                tick.rectTransform.anchoredPosition = Quaternion.Euler(0f, 0f, angle) * Vector3.right * 9f;
+                tick.rectTransform.sizeDelta = new Vector2(7f, 2f);
+            }
             hitObj.SetActive(false);
         }
 
@@ -438,7 +471,8 @@ public class GameHUDUI : MonoBehaviour
             RectTransform bgRect = bgObj.AddComponent<RectTransform>();
             bgRect.anchorMin = new Vector2(0, 0);
             bgRect.anchorMax = new Vector2(0, 0);
-            bgRect.anchoredPosition = new Vector2(20, 25);
+            bgRect.pivot = Vector2.zero;
+            bgRect.anchoredPosition = new Vector2(24, 36);
             bgRect.sizeDelta = new Vector2(160, 10);
             Image bgImage = bgObj.AddComponent<Image>();
             bgImage.color = new Color(0.1f, 0.1f, 0.1f, 0.6f);
@@ -448,10 +482,9 @@ public class GameHUDUI : MonoBehaviour
             RectTransform fillRect = fillObj.AddComponent<RectTransform>();
             fillRect.anchorMin = new Vector2(0, 0);
             fillRect.anchorMax = new Vector2(1, 1);
-            fillRect.sizeDelta = Vector2.zero;
+            fillRect.offsetMin = fillRect.offsetMax = Vector2.zero;
             staminaBarFill = fillObj.AddComponent<Image>();
-            staminaBarFill.type = Image.Type.Filled;
-            staminaBarFill.fillMethod = Image.FillMethod.Horizontal;
+            staminaBarFill.raycastTarget = false;
             staminaBarFill.color = new Color(0.2f, 0.8f, 1f, 0.9f);
         }
 
@@ -484,6 +517,7 @@ public class GameHUDUI : MonoBehaviour
         RectTransform rect = textObj.AddComponent<RectTransform>();
         rect.anchorMin = anchorMin;
         rect.anchorMax = anchorMax;
+        rect.pivot = anchorMin;
         rect.anchoredPosition = pos;
         rect.sizeDelta = new Vector2(350, 50);
 
@@ -492,6 +526,7 @@ public class GameHUDUI : MonoBehaviour
         txt.fontSize = fontSize;
         txt.alignment = alignment;
         txt.color = color;
+        txt.raycastTarget = false;
         txt.horizontalOverflow = HorizontalWrapMode.Overflow;
         txt.verticalOverflow = VerticalWrapMode.Overflow;
         return txt;

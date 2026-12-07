@@ -1,4 +1,6 @@
-using System.Collections;
+using Unity.AI.Navigation;
+using UnityEngine.AI;
+using UnityEngine.Rendering;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -9,12 +11,15 @@ using UnityEngine;
 ///  - Abandoned cars, dead trees, burn barrels, debris
 ///  - Eerie fog atmosphere
 /// </summary>
-public class ProceduralMapGenerator : MonoBehaviour
+[DefaultExecutionOrder(-70)]
+public partial class ProceduralMapGenerator : MonoBehaviour
 {
     [Header("Map Size")]
-    [SerializeField] private int   gridWidth = 20;
-    [SerializeField] private int   gridDepth = 20;
-    [SerializeField] private float cellSize  = 14f;
+    [SerializeField] private int gridWidth = 9;
+    [SerializeField] private int gridDepth = 9;
+    [SerializeField] private float cellSize = 16f;
+
+    [SerializeField] private int citySeed = 2418;
 
     [Header("Generation Toggles")]
     [SerializeField] private bool generateGround       = true;
@@ -28,37 +33,95 @@ public class ProceduralMapGenerator : MonoBehaviour
     [Header("Imported 3D Asset Prefabs (Optional)")]
     [Tooltip("Drag real 3D car prefabs here to spawn on roads")]
     [SerializeField] private GameObject[] carPrefabs;
-    [Tooltip("Drag real 3D building/house prefabs here")]
-    [SerializeField] private GameObject[] buildingPrefabs;
-    [Tooltip("Drag real 3D prop/crate prefabs here")]
-    [SerializeField] private GameObject[] propPrefabs;
 
-    // ── Materials ─────────────────────────────────────────────────
+    [Header("District Surface Textures")]
+    [SerializeField] private Texture2D asphaltTexture;
+    [SerializeField] private Texture2D concreteTexture;
+
+    private const float SidewalkWidth = 2f;
+    private const float CurbHeight = 0.14f;
     private Shader litShader, unlitShader;
     private Material roadMat, groundMat, concreteMat, metalMat, burnMat;
     private Material carBodyMat, carWindowMat, bloodMat, interiorFloorMat, interiorWallMat;
+    private Material sidewalkMat, lanePaint, crossingPaint;
     private Material[] buildingVariants;
+    private readonly Dictionary<Color, Material> litMaterials = new();
+    private readonly Dictionary<Color, Material> unlitMaterials = new();
+    private readonly List<Vector3> streetSpawns = new();
+    private NavMeshSurface navigation;
+    private Collider streetGround;
 
-    // ─────────────────────────────────────────────────────────────
+    public float Width => gridWidth * cellSize;
+    public float Depth => gridDepth * cellSize;
+    public float BlockSize => cellSize;
+    public IReadOnlyList<Vector3> StreetSpawns => streetSpawns;
+    public IReadOnlyDictionary<string, Vector3> Landmarks => landmarks;
+    private readonly Dictionary<string, Vector3> landmarks = new();
+
+    public bool IsStreetSupport(Collider support)
+    {
+        return support != null && (support == streetGround || support.name == "Road" || support.name == "Sidewalk")
+            && support.transform.IsChildOf(transform);
+    }
+
+    public bool IsRoadColumn(int column) => (column - gridWidth / 2) % 3 == 0;
+    public bool IsRoadRow(int row) => (row - gridDepth / 2) % 3 == 0;
 
     private void Start()
     {
-        litShader   = Shader.Find("Universal Render Pipeline/Lit")   ?? Shader.Find("Standard");
-        unlitShader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
+        bool srp = GraphicsSettings.currentRenderPipeline != null;
+        litShader = Shader.Find(srp ? "Universal Render Pipeline/Lit" : "Standard");
+        unlitShader = Shader.Find(srp ? "Universal Render Pipeline/Unlit" : "Unlit/Color");
 
         CreateMaterials();
-        Generate();
-        SetAtmosphere();
+        if (HasStreetscape) PrepareStreetscape();
+        if (enableExpedition && generateBuildings && generateRoads && generateGround
+            && gridWidth >= 7 && gridDepth >= 7 && driveableWagon != null)
+            expedition = gameObject.AddComponent<DistrictExpedition>();
+        Random.State previousRandomState = Random.state;
+        try
+        {
+            Random.InitState(citySeed);
+            Generate();
+        }
+        finally
+        {
+            Random.state = previousRandomState;
+        }
+
+        navigation = gameObject.AddComponent<NavMeshSurface>();
+        navigation.collectObjects = CollectObjects.Children;
+        navigation.useGeometry = NavMeshCollectGeometry.PhysicsColliders;
+        Physics.SyncTransforms();
+        navigation.BuildNavMesh();
+        if (expedition != null) expedition.Begin();
+        if (HasStreetscape) AddWindAudio();
     }
 
-    // ─────────────────────────────────────────────────────────────
-    //  MATERIALS
-    // ─────────────────────────────────────────────────────────────
+    private void OnDestroy()
+    {
+        if (navigation != null && navigation.navMeshData != null)
+        {
+            navigation.RemoveData();
+            Destroy(navigation.navMeshData);
+        }
+
+        foreach (Material material in litMaterials.Values) Destroy(material);
+        foreach (Material material in unlitMaterials.Values) Destroy(material);
+        ReleaseStreetscape();
+    }
 
     void CreateMaterials()
     {
         groundMat       = Lit(new Color(0.32f, 0.33f, 0.28f));
-        roadMat         = Lit(new Color(0.26f, 0.26f, 0.27f));
+        roadMat         = Lit(new Color(0.17f, 0.185f, 0.20f));
+        roadMat.SetFloat("_Smoothness", 0.12f);
+        SetSurfaceTexture(roadMat, asphaltTexture, new Vector2(3f, 3f));
+        sidewalkMat     = Lit(new Color(0.37f, 0.39f, 0.39f));
+        sidewalkMat.SetFloat("_Smoothness", 0.1f);
+        SetSurfaceTexture(sidewalkMat, concreteTexture, new Vector2(2f, 5f));
+        lanePaint       = Lit(new Color(0.73f, 0.56f, 0.23f));
+        crossingPaint   = Lit(new Color(0.63f, 0.64f, 0.59f));
         concreteMat     = Lit(new Color(0.55f, 0.53f, 0.48f));
         metalMat        = Lit(new Color(0.48f, 0.50f, 0.53f));
         burnMat         = Lit(new Color(0.24f, 0.18f, 0.13f));
@@ -74,145 +137,201 @@ public class ProceduralMapGenerator : MonoBehaviour
             Lit(new Color(0.40f, 0.44f, 0.50f)),
             Lit(new Color(0.52f, 0.42f, 0.34f)),
             Lit(new Color(0.36f, 0.42f, 0.36f)),
-            Lit(new Color(0.44f, 0.38f, 0.50f)),
+            Lit(new Color(0.43f, 0.44f, 0.42f)),
             Lit(new Color(0.38f, 0.36f, 0.35f)),
         };
+        foreach (Material facade in buildingVariants)
+            SetSurfaceTexture(facade, concreteTexture, new Vector2(2f, 2f));
     }
 
-    Material Lit(Color c)   => new Material(litShader)   { color = c };
-    Material Unlit(Color c) => new Material(unlitShader) { color = c };
-
-    // ─────────────────────────────────────────────────────────────
-    //  ATMOSPHERE
-    // ─────────────────────────────────────────────────────────────
-
-    void SetAtmosphere()
+    private static void SetSurfaceTexture(Material material, Texture2D texture, Vector2 tiling)
     {
-                RenderSettings.fog        = true;
-        RenderSettings.fogMode    = FogMode.Exponential;
-        RenderSettings.fogColor   = new Color(0.09f, 0.12f, 0.19f);
-        RenderSettings.fogDensity = 0.0024f;
-        RenderSettings.ambientLight = new Color(0.40f, 0.46f, 0.58f);
-        RenderSettings.ambientIntensity = 1.45f;
+        if (texture == null) return;
+        material.mainTexture = texture;
+        material.mainTextureScale = tiling;
+    }
 
-        foreach (Light l in FindObjectsByType<Light>(FindObjectsInactive.Exclude))
+    Material Lit(Color color) => GetMaterial(litMaterials, litShader, color);
+    Material Unlit(Color color) => GetMaterial(unlitMaterials, unlitShader, color);
+
+    private static Material GetMaterial(Dictionary<Color, Material> materials, Shader shader, Color color)
+    {
+        if (!materials.TryGetValue(color, out Material material))
         {
-            if (l.type == LightType.Directional)
-            {
-                l.color     = new Color(0.58f, 0.68f, 0.95f);
-                l.intensity = 0.75f;
-                l.shadows   = LightShadows.Soft;
-            }
+            material = new Material(shader) { color = color, enableInstancing = true };
+            materials.Add(color, material);
         }
+        return material;
     }
 
-    // ─────────────────────────────────────────────────────────────
-    //  MAIN GENERATION
-    // ─────────────────────────────────────────────────────────────
-
-    void Generate()
+    private void Generate()
     {
-        float tw = gridWidth * cellSize;
-        float td = gridDepth * cellSize;
-        Vector3 off = new Vector3(-tw * 0.5f, 0f, -td * 0.5f);
-
         if (generateGround)
         {
-            var g = Cube("Ground", transform);
-            g.transform.position   = new Vector3(0f, -0.5f, 0f);
-            g.transform.localScale = new Vector3(tw + 50f, 1f, td + 50f);
-            Apply(g, groundMat);
+            var ground = Cube("District Ground", transform);
+            ground.transform.localPosition = new Vector3(0f, -0.5f, 0f);
+            ground.transform.localScale = new Vector3(Width, 1f, Depth);
+            Apply(ground, groundMat);
+            streetGround = ground.GetComponent<Collider>();
         }
 
+        int middleX = gridWidth / 2;
+        int middleZ = gridDepth / 2;
         for (int x = 0; x < gridWidth; x++)
         for (int z = 0; z < gridDepth; z++)
         {
-            Vector3 orig   = off + new Vector3(x * cellSize, 0f, z * cellSize);
-            Vector3 center = orig + new Vector3(cellSize * 0.5f, 0f, cellSize * 0.5f);
+            Vector3 center = transform.position + new Vector3(
+                (x + 0.5f) * cellSize - Width * 0.5f, 0f,
+                (z + 0.5f) * cellSize - Depth * 0.5f);
+            bool northSouth = IsRoadColumn(x);
+            bool eastWest = IsRoadRow(z);
+            bool intersection = northSouth && eastWest;
 
-            bool rx = (x % 3 == 0);
-            bool rz = (z % 3 == 0);
-
-            if (generateRoads && (rx || rz))
+            if (generateRoads && (northSouth || eastWest))
             {
-                SpawnRoad(center, cellSize, rx, rz);
-                if (generateStreetLights && Random.value > 0.25f)
-                    SpawnStreetLight(center + RandXZ(4.2f));
-                // Cars parked along the road edges, aligned with traffic
-                if (!rx || !rz)
+                SpawnRoad(center, northSouth, eastWest);
+                if (intersection) continue;
+
+                bool nearSpawn = Mathf.Abs(x - middleX) + Mathf.Abs(z - middleZ) == 1;
+                bool useEastWestAxis = eastWest;
+                float curb = cellSize * 0.5f - 0.65f;
+                if (generateStreetLights && (nearSpawn || (x + z) % 2 == 0))
                 {
-                    if (Random.value > 0.45f) SpawnParkedCar(center, rx);
-                    if (Random.value > 0.78f) SpawnParkedCar(center, rx);
-                    if (Random.value > 0.45f) SpawnBloodPool(center + RandXZ(3f));
+                    Vector3 lamp = center + (useEastWestAxis
+                        ? new Vector3(2f, CurbHeight, -curb)
+                        : new Vector3(-curb, CurbHeight, 2f));
+                    SpawnStreetLight(lamp, useEastWestAxis ? -90f : 0f);
                 }
-                if (generateBarricades && !(rx && rz) && Random.value > 0.62f)
-                    SpawnBarricades(center, rx);
-            }
-            else if (generateBuildings)
-            {
-                float r = Random.value;
-                if (r > 0.12f)      SpawnBuilding(center, x, z);
-                else if (r > 0.04f) SpawnRubbleLot(center);
-                else                SpawnPark(center);
+                if (nearSpawn || Random.value < 0.52f)
+                    SpawnParkedCar(center, useEastWestAxis, HasStreetscape && x == middleX + 1 && z == middleZ);
+                if (generateBarricades && !nearSpawn && Random.value < 0.26f)
+                    SpawnBarricades(center, useEastWestAxis);
 
-                if (generateBurnBarrels && Random.value > 0.74f)
-                    SpawnBurnBarrel(center + RandXZ(3.5f));
-                if (generateDebris && Random.value > 0.58f)
-                    SpawnDebrisCluster(center + RandXZ(4f), Random.Range(2, 5));
-                if (Random.value > 0.84f) SpawnDeadTree(center + RandXZ(4f));
+                Vector3 axis = useEastWestAxis ? Vector3.right : Vector3.forward;
+                streetSpawns.Add(center + axis * 3f);
+                streetSpawns.Add(center - axis * 3f);
+                continue;
             }
+
+            if (!generateBuildings) continue;
+
+            int dx = x - middleX;
+            int dz = z - middleZ;
+            string landmark = (dx, dz) switch
+            {
+                (1, 1) => "CORNER MART",
+                (-1, 1) => "NORTH CLINIC",
+                (1, -1) => "SERVICE GARAGE",
+                (2, 2) => "PARKVIEW SCHOOL",
+                (2, -2) => "MUNICIPAL POOL",
+                (-2, 2) => "NORTH HOSPITAL",
+                _ => null
+            };
+
+            float lot = Random.value;
+            if (landmark != null) BuildLandmark(landmark, center, x, z);
+            else if (HasStreetscape && BuildDistrictLot(center, dx, dz)) continue;
+            else if (lot > 0.23f) SpawnBuilding(center, x, z, null);
+            else if (lot > 0.10f) SpawnRubbleLot(center);
+            else SpawnPark(center);
+
+            if (landmark == null && generateBurnBarrels && Random.value < 0.14f)
+                SpawnBurnBarrel(center + new Vector3(6f, 0f, -6f));
+            if (landmark == null && generateDebris && Random.value < 0.33f)
+                SpawnDebrisCluster(center + new Vector3(-5f, 0f, 4f), 3);
         }
 
-        SpawnBoundaryWalls(tw, td);
+        SpawnBoundaryWalls(Width, Depth);
+        if (HasStreetscape && generateBuildings && generateRoads && gridWidth >= 7 && gridDepth >= 7)
+            BuildLaundryCutThrough();
     }
 
-    // ─────────────────────────────────────────────────────────────
-    //  ROAD
-    // ─────────────────────────────────────────────────────────────
-
-    void SpawnRoad(Vector3 center, float size, bool rx, bool rz)
+    private void SpawnRoad(Vector3 center, bool northSouth, bool eastWest)
     {
-        var road = Cube("Road", transform);
-        road.transform.position   = center + new Vector3(0f, -0.01f, 0f);
-        road.transform.localScale = new Vector3(size, 0.05f, size);
-        Apply(road, roadMat);
+        var tile = new GameObject("Street Segment").transform;
+        tile.SetParent(transform, false);
+        tile.position = center;
+        if (!northSouth) tile.localRotation = Quaternion.Euler(0f, 90f, 0f);
 
-        // Centre lane stripe
-        var line = Cube("RoadLine", road.transform);
-        line.transform.localPosition = new Vector3(0f, 0.6f, 0f);
-        line.transform.localScale    = rx
-            ? new Vector3(0.04f, 0.4f, 0.65f)
-            : new Vector3(0.65f, 0.4f, 0.04f);
-        Destroy(line.GetComponent<Collider>());
-        Apply(line, Unlit(new Color(0.50f, 0.48f, 0.18f)));
+        var road = Cube("Road", tile);
+        road.transform.localPosition = new Vector3(0f, -0.018f, 0f);
+        road.transform.localScale = new Vector3(cellSize, 0.08f, cellSize);
+        Apply(road, roadMat);
+        if (HasStreetscape) DressStreet(tile, northSouth && eastWest);
+
+        if (northSouth && eastWest)
+        {
+            for (int side = 0; side < 4; side++)
+            {
+                var crossing = new GameObject("Pedestrian Crossing").transform;
+                crossing.SetParent(tile, false);
+                crossing.localRotation = Quaternion.Euler(0f, side * 90f, 0f);
+                for (int stripe = -4; stripe <= 4; stripe++)
+                    MakeNoColCube("Crosswalk Stripe", crossing, crossingPaint,
+                        new Vector3(stripe * 0.86f, 0.026f, cellSize * 0.5f - 1.55f),
+                        new Vector3(0.46f, 0.008f, 1.5f));
+            }
+            return;
+        }
+
+        float sideCenter = (cellSize - SidewalkWidth) * 0.5f;
+        foreach (float side in new[] { -1f, 1f })
+        {
+            bool garageDriveway = HasStreetscape && !northSouth && side > 0f
+                && Mathf.Abs(tile.localPosition.x - cellSize) < 0.05f && Mathf.Abs(tile.localPosition.z) < 0.05f;
+            if (garageDriveway)
+            {
+                const float apron = 5.9f;
+                float segment = (cellSize - apron) * 0.5f;
+                foreach (float end in new[] { -1f, 1f })
+                    SlabAt(tile, "Sidewalk", sidewalkMat, new Vector3(sideCenter, 0.045f, end * (apron + segment) * 0.5f),
+                        new Vector3(SidewalkWidth, 0.19f, segment));
+                MakeNoColCube("Garage driveway apron", tile, sidewalkMat,
+                    new Vector3(sideCenter, 0.025f, 0f), new Vector3(SidewalkWidth, 0.004f, apron));
+            }
+            else SlabAt(tile, "Sidewalk", sidewalkMat, new Vector3(side * sideCenter, 0.045f, 0f),
+                new Vector3(SidewalkWidth, 0.19f, cellSize));
+            for (int dash = -1; dash <= 1; dash++)
+                MakeNoColCube("Lane Stripe", tile, lanePaint, new Vector3(side * 0.115f, 0.026f, dash * 4.8f),
+                    new Vector3(0.10f, 0.008f, 2.5f));
+
+            MakeNoColCube("Edge Line", tile, crossingPaint,
+                new Vector3(side * (cellSize * 0.5f - SidewalkWidth - 0.26f), 0.026f, 0f),
+                new Vector3(0.08f, 0.008f, cellSize));
+        }
     }
 
     // ─────────────────────────────────────────────────────────────
     //  BUILDING — hollow shell with walkable interior + door
     // ─────────────────────────────────────────────────────────────
 
-    void SpawnBuilding(Vector3 center, int gx, int gz)
+    void SpawnBuilding(Vector3 center, int gx, int gz, string landmark)
     {
-        int   floors  = Random.Range(2, 8);
-        float bw      = Random.Range(6f, 11f);   // building width  (X)
-        float bd      = Random.Range(6f, 11f);   // building depth  (Z)
+        int   floors = landmark == null ? Random.Range(2, 6) : 2;
+        float bw      = landmark == null ? Random.Range(7.5f, 11.5f) : 11.8f;   // building width  (X)
+        float bd      = landmark == null ? Random.Range(8.5f, 11.5f) : 11.8f;   // building depth  (Z)
         float fh      = 3.2f;                     // floor height
-        float wallT   = 0.35f;                    // wall thickness
+        float wallT   = 0.22f;                    // wall thickness
         bool  haunted = Random.value > 0.40f;
-        bool  walkable= Random.value > 0.75f;     // 25% enterable — stairs are heavy
+        bool  walkable = landmark == "ASH STREET APARTMENTS" || (landmark == null && Random.value > 0.85f);
         int   openFloors = walkable ? 2 : 1;      // floors the player can walk in
 
         Material extMat = buildingVariants[Random.Range(0, buildingVariants.Length)];
+        if (HasStreetscape && (gx * 3 + gz) % 4 == 0) extMat = streetBrick;
         Material intMat = interiorWallMat;
 
-        GameObject bRoot = new GameObject($"Building_{gx}_{gz}");
+        GameObject bRoot = new GameObject(landmark ?? $"Building_{gx}_{gz}");
         bRoot.transform.SetParent(transform);
         bRoot.transform.position = center;
+        if (IsRoadRow(gz - 1))
+            bRoot.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+        else if (!IsRoadRow(gz + 1))
+            bRoot.transform.localRotation = Quaternion.Euler(0f, IsRoadColumn(gx - 1) ? -90f : 90f, 0f);
 
         // ── Ground floor — hollow shell ───────────────────────────
         float gfH  = fh;
-        float doorW = Mathf.Min(1.4f, bw * 0.25f);  // door opening width
-        float doorH = 2.3f;                           // door opening height
+        float doorW = Mathf.Min(HasStreetscape ? 2.24f : 2f, bw * 0.30f);
+        float doorH = HasStreetscape ? 2.56f : 2.3f;
 
         // Floor slab
         var floor = Cube("Floor", bRoot.transform);
@@ -231,10 +350,9 @@ public class ProceduralMapGenerator : MonoBehaviour
             Apply(ceil, intMat);
         }
 
-        // Back wall (full)
-        WallSlab("WallBack",  bRoot.transform, extMat,
-            new Vector3(0f,        gfH * 0.5f, -bd * 0.5f + wallT * 0.5f),
-            new Vector3(bw, gfH, wallT));
+        if (landmark == "MERCER LAUNDRY") BuildLaundryExit(bRoot.transform, bw, bd, gfH, wallT, extMat);
+        else WallSlab("WallBack", bRoot.transform, extMat,
+            new Vector3(0f, gfH * 0.5f, -bd * 0.5f + wallT * 0.5f), new Vector3(bw, gfH, wallT));
 
         // Left wall (full)
         WallSlab("WallLeft",  bRoot.transform, extMat,
@@ -277,11 +395,21 @@ public class ProceduralMapGenerator : MonoBehaviour
             new Vector3(0f, doorH + 0.07f, bd * 0.5f + 0.01f),
             new Vector3(doorW + 0.24f, 0.10f, 0.12f));
 
-        // Iron gate — swung open beside the entrance
-        SpawnGate(bRoot, doorW, doorH, bd);
+        if (landmark == null)
+        {
+            SpawnGate(bRoot, doorW, doorH, bd);
+        }
+        else
+        {
+            AddLandmarkSign(bRoot.transform, landmark, bd);
+            landmarks.Add(landmark, center);
+        }
 
         // Interior details
-        SpawnInteriorDetails(bRoot.transform, bw, bd, gfH, wallT, haunted);
+        if (landmark == null) SpawnInteriorDetails(bRoot.transform, bw, bd, gfH, wallT, haunted);
+        if (HasStreetscape) FurnishDistrictBuilding(bRoot.transform, landmark, gx, gz, bw, bd, wallT, walkable);
+
+        AddFacadeWindows(bRoot.transform, bw, bd, 0f, fh, 1, haunted, true);
 
         // Extra blood inside walkable buildings
         if (walkable && Random.value > 0.35f)
@@ -302,7 +430,7 @@ public class ProceduralMapGenerator : MonoBehaviour
             Apply(upper, extMat);
 
             // Upper floor windows
-            AddUpperWindows(upper.transform, bw, upperH, bd, floors - openFloors, haunted);
+            AddFacadeWindows(bRoot.transform, bw, bd, baseY, fh, floors - openFloors, haunted);
 
             // Rooftop structures
             if (floors > 3)
@@ -328,7 +456,7 @@ public class ProceduralMapGenerator : MonoBehaviour
 
         // Blood outside the entrance + wall smears
         if (Random.value > 0.35f)
-            SpawnBloodPool(center + new Vector3(Random.Range(-2f, 2f), 0f, bd * 0.5f + Random.Range(0.5f, 2f)));
+            SpawnBloodPool(bRoot.transform.TransformPoint(new Vector3(Random.Range(-2f, 2f), 0f, bd * 0.5f + 1f)));
 
         int smears = haunted ? Random.Range(1, 3) : (Random.value > 0.5f ? 1 : 0);
         for (int i = 0; i < smears; i++)
@@ -342,60 +470,73 @@ public class ProceduralMapGenerator : MonoBehaviour
     //  INTERIOR — stair hole, stairs, second floor, gate
     // ─────────────────────────────────────────────────────────────
 
-    /// Builds the floor slab between floors with a rectangular hole where the stairs arrive.
-    void BuildSlabWithStairHole(Transform parent, float bw, float bd, float y, float wallT, Material mat)
+    private void AddLandmarkSign(Transform parent, string label, float depth, float height = 2.75f)
     {
-        // Hole: 2.4 wide (X) x 1.4 deep (Z), left-of-center, centered on z=0
-        float hx0 = -bw * 0.5f + 0.6f;
-        float hx1 = hx0 + 2.4f;
-        float hz0 = -0.7f;
-        float hz1 =  0.7f;
+        MakeNoColCube("Sign Backplate", parent, Lit(new Color(0.08f, 0.18f, 0.22f)),
+            new Vector3(0f, height, depth * 0.5f + 0.06f), new Vector3(4f, 0.57f, 0.12f));
+        var sign = new GameObject("Entrance Sign");
+        sign.transform.SetParent(parent, false);
+        sign.transform.localPosition = new Vector3(0f, height, depth * 0.5f + 0.126f);
+        sign.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+        TextMesh text = sign.AddComponent<TextMesh>();
+        text.text = label;
+        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        sign.GetComponent<MeshRenderer>().sharedMaterial = WorldSignMaterial(text.font);
+        text.anchor = TextAnchor.MiddleCenter;
+        text.alignment = TextAlignment.Center;
+        text.fontSize = 72;
+        text.characterSize = 0.036f;
+        text.color = new Color(0.84f, 0.94f, 0.90f);
+    }
+
+    private const float StairWidth = 1.65f;
+    private const float StairRun = 4.5f;
+
+    private void BuildSlabWithStairHole(Transform parent, float bw, float bd, float y, float wallT, Material mat)
+    {
+        float leftEdge = -bw * 0.5f;
+        float backEdge = -bd * 0.5f;
+        float x = leftEdge + 1.34f;
+        float left = x - StairWidth * 0.5f;
+        float right = x + StairWidth * 0.5f;
+        float top = backEdge + 1.75f;
+        float bottom = top + StairRun;
         float slabY = y - wallT * 0.5f;
+        float stairMid = (top + bottom) * 0.5f;
 
-        // Front strip (z: -bd/2 → hz0)
-        SlabAt(parent, "SlabFront", mat,
-            new Vector3(0f, slabY, (-bd * 0.5f + hz0) * 0.5f),
-            new Vector3(bw, wallT, hz0 + bd * 0.5f));
-        // Back strip (z: hz1 → bd/2)
-        SlabAt(parent, "SlabBack", mat,
-            new Vector3(0f, slabY, (hz1 + bd * 0.5f) * 0.5f),
-            new Vector3(bw, wallT, bd * 0.5f - hz1));
-        // Left of hole (x: -bw/2 → hx0)
-        SlabAt(parent, "SlabLeft", mat,
-            new Vector3((-bw * 0.5f + hx0) * 0.5f, slabY, 0f),
-            new Vector3(hx0 + bw * 0.5f, wallT, hz1 - hz0));
-        // Right of hole (x: hx1 → bw/2)
-        SlabAt(parent, "SlabRight", mat,
-            new Vector3((hx1 + bw * 0.5f) * 0.5f, slabY, 0f),
-            new Vector3(bw * 0.5f - hx1, wallT, hz1 - hz0));
+        SlabAt(parent, "Upper Landing", mat, new Vector3(0f, slabY, (backEdge + top) * 0.5f),
+            new Vector3(bw, wallT, top - backEdge));
+        SlabAt(parent, "Front Deck", mat, new Vector3(0f, slabY, (bottom + bd * 0.5f) * 0.5f),
+            new Vector3(bw, wallT, bd * 0.5f - bottom));
+        SlabAt(parent, "Left Deck", mat, new Vector3((leftEdge + left) * 0.5f, slabY, stairMid),
+            new Vector3(left - leftEdge, wallT, StairRun));
+        SlabAt(parent, "Right Deck", mat, new Vector3((right + bw * 0.5f) * 0.5f, slabY, stairMid),
+            new Vector3(bw * 0.5f - right, wallT, StairRun));
 
-        // Staircase rising through the hole (along -X): bottom at the hole's
-        // right edge on the ground floor, top emerges at the left edge onto
-        // the 2nd-floor slab.
-        // Visual steps (no collider — performance) + single sloped ramp collider
-        int   nSteps = 12;
-        float rise   = y / nSteps;
-        float run    = (hx1 - hx0) / nSteps;
-        for (int i = 0; i < nSteps; i++)
-        {
-            var step = Cube($"Stair{i}", parent);
-            Destroy(step.GetComponent<Collider>()); // visual only
-            step.transform.localPosition = new Vector3(
-                hx1 - run * (i + 0.5f), rise * (i + 0.5f), 0f);
-            step.transform.localScale = new Vector3(run, rise, 1.3f);
-            Apply(step, interiorFloorMat);
-        }
-        // Single ramp collider for walking
-        float dx = hx1 - hx0;
-        float len = Mathf.Sqrt(dx*dx + y*y);
-        float ang = Mathf.Atan2(y, dx) * Mathf.Rad2Deg;
-        var ramp = new GameObject("StairRamp");
-        ramp.transform.SetParent(parent, false);
-        ramp.transform.localPosition = new Vector3((hx0+hx1)*0.5f, y*0.5f, 0f);
-        ramp.transform.localRotation = Quaternion.Euler(0f, 0f, ang);
-        var bc = ramp.AddComponent<BoxCollider>();
-        bc.center = Vector3.zero;
-        bc.size = new Vector3(len, 0.12f, 1.2f);
+        const int steps = 15;
+        float rise = (y - wallT) / steps;
+        float run = StairRun / steps;
+        for (int i = 0; i < steps; i++)
+            MakeNoColCube($"Stair Tread {i + 1}", parent, interiorFloorMat,
+                new Vector3(x, wallT + rise * (i + 0.5f), bottom - run * (i + 0.5f)),
+                new Vector3(StairWidth, rise, run));
+
+        // The top face of the collision ramp meets both finished floors.
+        Vector3 foot = new Vector3(x, wallT, bottom);
+        Vector3 head = new Vector3(x, y, top);
+        Vector3 axis = foot - head;
+        var ramp = new GameObject("Stair Ramp").transform;
+        ramp.SetParent(parent, false);
+        ramp.localRotation = Quaternion.LookRotation(axis, Vector3.up);
+        ramp.localPosition = (foot + head) * 0.5f - ramp.localRotation * Vector3.up * 0.06f;
+        var collider = ramp.gameObject.AddComponent<BoxCollider>();
+        collider.size = new Vector3(StairWidth, 0.12f, axis.magnitude + 0.04f);
+
+        foreach (float edge in new[] { left, right })
+            SlabAt(parent, "Stair Railing", metalMat, new Vector3(edge, y + 0.5f, stairMid),
+                new Vector3(0.055f, 1f, StairRun));
+        SlabAt(parent, "Stair Railing", metalMat, new Vector3(x, y + 0.5f, bottom),
+            new Vector3(StairWidth, 1f, 0.055f));
     }
 
     void SlabAt(Transform parent, string n, Material mat, Vector3 lp, Vector3 ls)
@@ -426,14 +567,6 @@ public class ProceduralMapGenerator : MonoBehaviour
         WallSlab("F2FrontR", parent, extMat, new Vector3( winW * 0.5f + sideFW * 0.5f, yC, bd * 0.5f - wallT * 0.5f), new Vector3(sideFW, fh, wallT));
         WallSlab("F2Sill",   parent, extMat, new Vector3(0f, y0 + sill * 0.5f, bd * 0.5f - wallT * 0.5f), new Vector3(winW, sill, wallT));
         WallSlab("F2Header", parent, extMat, new Vector3(0f, y0 + sill + winH + (fh - sill - winH) * 0.5f, bd * 0.5f - wallT * 0.5f), new Vector3(winW, fh - sill - winH, wallT));
-
-        // Railing around the stair hole (hole: hx -bw/2+0.6 .. +2.4, z ±0.7)
-        float hx0 = -bw * 0.5f + 0.6f;
-        float hx1 = hx0 + 2.4f;
-        Material railMat = metalMat;
-        WallSlab("RailFront", parent, railMat, new Vector3((hx0 + hx1) * 0.5f, y0 + 0.5f,  0.7f), new Vector3(2.4f, 1.0f, 0.06f));
-        WallSlab("RailBack",  parent, railMat, new Vector3((hx0 + hx1) * 0.5f, y0 + 0.5f, -0.7f), new Vector3(2.4f, 1.0f, 0.06f));
-        WallSlab("RailRight", parent, railMat, new Vector3(hx1, y0 + 0.5f, 0f), new Vector3(0.06f, 1.0f, 1.4f));
 
         // Interior light + blood + debris
         GameObject ilGO = new GameObject("F2Light");
@@ -485,7 +618,7 @@ public class ProceduralMapGenerator : MonoBehaviour
                 Random.Range(-bw * 0.3f, bw * 0.3f), y, Random.Range(-bd * 0.3f, bd * 0.3f));
             s.transform.localEulerAngles = new Vector3(0f, Random.Range(0f, 360f), 0f);
             s.transform.localScale = new Vector3(Random.Range(0.4f, 1.4f), 0.02f, Random.Range(0.3f, 1.1f));
-            Destroy(s.GetComponent<Collider>());
+            RemoveCollider(s);
             Apply(s, bloodMat);
         }
     }
@@ -543,46 +676,44 @@ public class ProceduralMapGenerator : MonoBehaviour
         Apply(w, mat);
     }
 
-    void AddUpperWindows(Transform bt, float bw, float h, float bd, int floors, bool haunted)
+    private void AddFacadeWindows(Transform building, float width, float depth, float baseHeight,
+        float floorHeight, int floors, bool haunted, bool groundFloor = false)
     {
-        for (int f = 0; f < floors; f++)
+        Material darkGlass = Lit(new Color(0.09f, 0.125f, 0.15f));
+        Material trim = Lit(new Color(0.31f, 0.32f, 0.32f));
+        Material warm = Unlit(new Color(0.59f, 0.40f, 0.19f));
+
+        for (int side = 0; side < 4; side++)
         {
-            float yL = -0.5f + (f + 0.55f) / floors;
-            int wc   = Mathf.Clamp(Mathf.RoundToInt(bw / 2.2f), 1, 4);
+            bool sideWall = side % 2 != 0;
+            float length = sideWall ? depth : width;
+            float distance = (sideWall ? width : depth) * 0.5f;
+            var facade = new GameObject("Window Row").transform;
+            facade.SetParent(building, false);
+            facade.localRotation = Quaternion.Euler(0f, side * 90f, 0f);
+            int windows = length > 9f ? 3 : 2;
 
-            for (int w = 0; w < wc; w++)
+            for (int floor = 0; floor < floors; floor++)
+            for (int column = 0; column < windows; column++)
             {
-                float xL     = -0.5f + (w + 0.5f) / wc;
-                bool  broken = Random.value > 0.5f;
+                float x = ((column + 0.5f) / windows - 0.5f) * length;
+                if (groundFloor && side == 0 && Mathf.Abs(x) < 1.55f) continue;
 
-                if (haunted && !broken)
+                float y = baseHeight + (floor + 0.55f) * floorHeight;
+                Material glass = haunted && (side + floor + column) % 7 == 0 ? warm : darkGlass;
+                MakeNoColCube("Window Glass", facade, glass,
+                    new Vector3(x, y, distance + 0.018f), new Vector3(1.18f, 1.08f, 0.05f));
+                MakeNoColCube("Window Sill", facade, trim,
+                    new Vector3(x, y - 0.56f, distance + 0.065f), new Vector3(1.36f, 0.13f, 0.17f));
+                if (!HasStreetscape || building.localPosition.sqrMagnitude > 53f * 53f) continue;
+                MakeNoColCube("Window frame", facade, trim,
+                    new Vector3(x, y, distance + 0.051f), new Vector3(0.052f, 1.08f, 0.078f));
+                if ((floor + column + side) % 3 == 0)
                 {
-                    bool red = Random.value > 0.4f;
-                    MakeNoColCube($"WinGlow_{f}_{w}", bt,
-                        Unlit(red ? new Color(0.65f,0.04f,0.04f) : new Color(0.55f,0.38f,0.10f)),
-                        new Vector3(xL, yL, 0.502f),
-                        new Vector3(0.08f, 0.07f, 0.008f));
-
-                    if (Random.value > 0.65f)
-                    {
-                        GameObject wlGO = new GameObject($"WinLight_{f}_{w}");
-                        wlGO.transform.SetParent(bt, false);
-                        wlGO.transform.localPosition = new Vector3(xL * bw, yL * h, bd * 0.55f);
-                        Light wl = wlGO.AddComponent<Light>();
-                        wl.type = LightType.Point; wl.range = 5f;
-                        wl.intensity = 0.50f;
-                        wl.color = red ? new Color(1f,0.05f,0.05f) : new Color(0.9f,0.55f,0.15f);
-                        wl.shadows = LightShadows.None;
-                        if (Random.value > 0.5f) wlGO.AddComponent<FlickerLight>();
-                    }
-                }
-                else
-                {
-                    bool lit = !broken && Random.value > 0.5f;
-                    MakeNoColCube($"Window_{f}_{w}", bt,
-                        Unlit(lit ? new Color(0.75f,0.68f,0.32f) : new Color(0.05f,0.05f,0.06f)),
-                        new Vector3(xL, yL, 0.502f),
-                        new Vector3(0.09f, 0.08f, 0.008f));
+                    MakeNoColCube("Vent housing", facade, metalMat,
+                        new Vector3(x + 0.65f, y - 0.73f, distance + 0.14f), new Vector3(0.6f, 0.35f, 0.30f));
+                    MakeNoColCube("Vent grille", facade, drainMetal,
+                        new Vector3(x + 0.65f, y - 0.73f, distance + 0.295f), new Vector3(0.46f, 0.24f, 0.01f));
                 }
             }
         }
@@ -592,11 +723,12 @@ public class ProceduralMapGenerator : MonoBehaviour
     //  STREET LIGHT
     // ─────────────────────────────────────────────────────────────
 
-    void SpawnStreetLight(Vector3 pos)
+    void SpawnStreetLight(Vector3 pos, float yaw)
     {
         var root = new GameObject("StreetLight");
         root.transform.SetParent(transform);
         root.transform.position = pos;
+        root.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
 
         var pole = Cube("Pole", root.transform);
         pole.transform.localPosition = new Vector3(0f, 3.5f, 0f);
@@ -622,14 +754,15 @@ public class ProceduralMapGenerator : MonoBehaviour
         lGO.transform.SetParent(root.transform);
         lGO.transform.localPosition = new Vector3(1.35f, 6.5f, 0f);
         var l = lGO.AddComponent<Light>();
-        l.type      = LightType.Point;
+        lGO.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+        l.type      = LightType.Spot;
         l.range     = 18f;
-        l.intensity = Random.value > 0.25f ? 3.0f : 1.2f;
-        l.color     = new Color(0.98f, 0.82f, 0.45f);
+        l.spotAngle = 113f;
+        l.innerSpotAngle = 70f;
+        l.intensity = HasStreetscape ? 52f : 15f;
+        l.color     = new Color(1f, 0.77f, 0.42f);
         l.shadows   = LightShadows.None;
-        // Only ~35% become real dynamic lights; rest are emissive-only (perf)
-        if (Random.value > 0.65f) l.enabled = false;
-        if (l.enabled && Random.value > 0.58f) lGO.AddComponent<FlickerLight>();
+        if (Random.value < 0.22f) lGO.AddComponent<FlickerLight>();
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -637,22 +770,23 @@ public class ProceduralMapGenerator : MonoBehaviour
     // ─────────────────────────────────────────────────────────────
 
     /// Car parked at the road edge, facing along the road (not random).
-    void SpawnParkedCar(Vector3 center, bool alongX)
+    void SpawnParkedCar(Vector3 center, bool alongX, bool clearStorefront)
     {
-        float lane  = (Random.value > 0.5f ? 1f : -1f) * cellSize * 0.31f;
+        float lane = (Random.value > 0.5f ? 1f : -1f) * (cellSize * 0.5f - SidewalkWidth - 1.12f);
         float along = Random.Range(-cellSize * 0.22f, cellSize * 0.22f);
+        if (clearStorefront) along = cellSize * 0.33f;
         Vector3 pos = center + (alongX
             ? new Vector3(along, 0f, lane)
             : new Vector3(lane, 0f, along));
         float yaw = alongX
-            ? (Random.value > 0.5f ? 0f : 180f)
-            : (Random.value > 0.5f ? 90f : 270f);
-        SpawnAbandonedCar(pos, yaw);
+            ? (lane > 0 ? 90f : 270f)
+            : (lane > 0 ? 0f : 180f);
+        SpawnAbandonedCar(pos + Vector3.up * 0.025f, yaw);
     }
 
     void SpawnAbandonedCar(Vector3 pos, float yaw)
     {
-        bool burnt = Random.value > 0.55f;
+        bool burnt = Random.value < 0.15f;
 
         if (carPrefabs != null && carPrefabs.Length > 0)
         {
@@ -661,12 +795,23 @@ public class ProceduralMapGenerator : MonoBehaviour
             {
                 GameObject carInstance = Instantiate(selectedPrefab, pos, Quaternion.Euler(0f, yaw, 0f), transform);
                 carInstance.name = "AbandonedCar_Real";
+                if (HasStreetscape && selectedPrefab.name.Contains("Car_Small"))
+                {
+                    float shade = burnt ? 0.56f : 0.82f;
+                    var weathered = new MaterialPropertyBlock();
+                    weathered.SetColor("_BaseColor", new Color(shade, shade * 0.94f, shade * 0.60f));
+                    foreach (Renderer surface in carInstance.GetComponentsInChildren<Renderer>())
+                        surface.SetPropertyBlock(weathered);
+                }
 
-                if (carInstance.GetComponent<Collider>() == null)
+                // Runtime navigation can collect primitive colliders without a readable source mesh.
+                foreach (MeshCollider meshCollider in carInstance.GetComponentsInChildren<MeshCollider>())
+                    meshCollider.enabled = false;
+                if (carInstance.GetComponentInChildren<BoxCollider>() == null)
                 {
                     BoxCollider bc = carInstance.AddComponent<BoxCollider>();
-                    bc.center = new Vector3(0f, 0.6f, 0f);
-                    bc.size = new Vector3(2f, 1.3f, 4.2f);
+                    bc.center = new Vector3(0f, 0.72f, 0f);
+                    bc.size = new Vector3(1.9f, 1.44f, 4.48f);
                 }
 
                 if (burnt)
@@ -705,13 +850,13 @@ public class ProceduralMapGenerator : MonoBehaviour
             new Vector3(0f, 0.72f, 0.52f), new Vector3(0.82f, 0.52f, 0.04f));
 
         foreach (var wp in new[]{
-            new Vector3(-1.0f,-0.26f, 1.2f), new Vector3(1.0f,-0.26f, 1.2f),
-            new Vector3(-1.0f,-0.26f,-1.2f), new Vector3(1.0f,-0.26f,-1.2f)})
+            new Vector3(-0.82f,0.34f, 1.2f), new Vector3(0.82f,0.34f, 1.2f),
+            new Vector3(-0.82f,0.34f,-1.2f), new Vector3(0.82f,0.34f,-1.2f)})
         {
             var wh = Cylinder("Wheel", car.transform);
             wh.transform.localPosition = wp;
             wh.transform.localRotation = Quaternion.Euler(0f,0f,90f);
-            wh.transform.localScale    = new Vector3(0.33f,0.14f,0.33f);
+            wh.transform.localScale    = new Vector3(0.68f,0.13f,0.68f);
             Apply(wh, Lit(new Color(0.09f,0.09f,0.09f)));
         }
 
@@ -743,7 +888,7 @@ public class ProceduralMapGenerator : MonoBehaviour
             s.transform.position   = pos + new Vector3(Random.Range(-0.9f,0.9f), 0.01f, Random.Range(-0.9f,0.9f));
             s.transform.eulerAngles= new Vector3(0f, Random.Range(0f,360f), 0f);
             s.transform.localScale = new Vector3(Random.Range(0.3f,1.3f), 0.02f, Random.Range(0.3f,1.1f));
-            Destroy(s.GetComponent<Collider>());
+            RemoveCollider(s);
             Apply(s, bloodMat);
         }
     }
@@ -778,7 +923,7 @@ public class ProceduralMapGenerator : MonoBehaviour
         patch.transform.position   = center + new Vector3(0f, 0.01f, 0f);
         patch.transform.localScale = new Vector3(cellSize - 1f, 0.04f, cellSize - 1f);
         Apply(patch, Lit(new Color(0.18f, 0.28f, 0.15f)));
-        Destroy(patch.GetComponent<Collider>());
+        RemoveCollider(patch);
         SpawnDeadTree(center + RandXZ(3.5f));
         if (Random.value > 0.5f) SpawnDeadTree(center + RandXZ(4.5f));
         SpawnDebrisCluster(center + RandXZ(2f), 3);
@@ -842,7 +987,7 @@ public class ProceduralMapGenerator : MonoBehaviour
 
     void SpawnBoundaryWalls(float tw, float td)
     {
-        float wH = 8f, wT = 1.5f;
+        float wH = 3.4f, wT = 0.65f;
         Material wm = Lit(new Color(0.20f, 0.18f, 0.16f));
         void W(Vector3 p, Vector3 s) {
             var w = Cube("BoundaryWall", transform);
@@ -871,7 +1016,7 @@ public class ProceduralMapGenerator : MonoBehaviour
     {
         var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         go.name = n; go.transform.SetParent(parent, false);
-        Destroy(go.GetComponent<Collider>()); return go;
+        RemoveCollider(go); return go;
     }
     GameObject Cylinder(string n, Transform parent)
     {
@@ -882,8 +1027,15 @@ public class ProceduralMapGenerator : MonoBehaviour
     {
         var go = Cube(n, parent);
         go.transform.localPosition = lp; go.transform.localScale = ls;
-        Destroy(go.GetComponent<Collider>()); Apply(go, mat);
+        RemoveCollider(go); Apply(go, mat);
     }
+    private void RemoveCollider(GameObject go)
+    {
+        Collider collider = go.GetComponent<Collider>();
+        collider.enabled = false;
+        Destroy(collider);
+    }
+
     void Apply(GameObject go, Material mat)
     {
         var r = go.GetComponent<Renderer>(); if (r) r.sharedMaterial = mat;

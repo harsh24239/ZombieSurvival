@@ -1,6 +1,8 @@
 using System.Collections;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
@@ -19,6 +21,7 @@ public class GameOverScreen : MonoBehaviour
     private Button   restartBtn, quitBtn;
 
     private bool isShowing;
+    private PlayerHealth playerHealth;
 
     // ── PlayerPrefs key ───────────────────────────────────────────
     private const string HiScoreKey = "ZS_HighScore";
@@ -35,14 +38,13 @@ public class GameOverScreen : MonoBehaviour
 
     private void Start()
     {
-        PlayerHealth ph = FindAnyObjectByType<PlayerHealth>();
-        if (ph != null) ph.Death += Show;
+        playerHealth = FindAnyObjectByType<PlayerHealth>();
+        if (playerHealth != null) playerHealth.Death += Show;
     }
 
     private void OnDestroy()
     {
-        PlayerHealth ph = FindAnyObjectByType<PlayerHealth>();
-        if (ph != null) ph.Death -= Show;
+        if (playerHealth != null) playerHealth.Death -= Show;
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -62,6 +64,7 @@ public class GameOverScreen : MonoBehaviour
         // Update high scores
         int bestScore = PlayerPrefs.GetInt(HiScoreKey, 0);
         int bestKills = PlayerPrefs.GetInt(HiKillsKey, 0);
+        bool isNewBest = score > bestScore || kills > bestKills;
         if (score > bestScore) { bestScore = score; PlayerPrefs.SetInt(HiScoreKey, bestScore); }
         if (kills > bestKills) { bestKills = kills; PlayerPrefs.SetInt(HiKillsKey, bestKills); }
         PlayerPrefs.Save();
@@ -72,10 +75,14 @@ public class GameOverScreen : MonoBehaviour
         waveText.text      = $"WAVES SURVIVED\n<size=52><b>{wave}</b></size>";
         highScoreText.text = $"HIGH SCORE  {bestScore:N0}   •   BEST KILLS  {bestKills}";
 
-        bool isNewBest = score >= bestScore || kills >= bestKills;
-        tipText.text = isNewBest ? "🏆  NEW PERSONAL BEST!" : "Press  RESTART  to try again";
+        tipText.text = isNewBest ? "NEW PERSONAL BEST" : "Press  RESTART  to try again";
+
+        if (EventSystem.current == null)
+            new GameObject("Game Over Input", typeof(EventSystem), typeof(InputSystemUIInputModule));
 
         canvas.gameObject.SetActive(true);
+        EventSystem.current?.SetSelectedGameObject(restartBtn.gameObject);
+        Time.timeScale = 0f;
 
         // Unlock cursor
         Cursor.lockState = CursorLockMode.None;
@@ -107,6 +114,7 @@ public class GameOverScreen : MonoBehaviour
 
     private void Quit()
     {
+        Time.timeScale = 1f;
         Application.Quit();
 #if UNITY_EDITOR
         UnityEditor.EditorApplication.isPlaying = false;
@@ -120,22 +128,28 @@ public class GameOverScreen : MonoBehaviour
     private void BuildUI()
     {
         // Dedicated canvas (above everything)
-        canvas = gameObject.AddComponent<Canvas>();
+        GameObject overlay = new GameObject("GameOverCanvas");
+        overlay.transform.SetParent(transform, false);
+        Transform panel = overlay.transform;
+        canvas = overlay.AddComponent<Canvas>();
         canvas.renderMode  = RenderMode.ScreenSpaceOverlay;
         canvas.sortingOrder = 200;
-        gameObject.AddComponent<CanvasScaler>();
-        gameObject.AddComponent<GraphicRaycaster>();
+        CanvasScaler scaler = overlay.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1280f, 720f);
+        scaler.matchWidthOrHeight = 0.5f;
+        overlay.AddComponent<GraphicRaycaster>();
 
-        group = gameObject.AddComponent<CanvasGroup>();
+        group = overlay.AddComponent<CanvasGroup>();
         group.interactable = true;
         group.blocksRaycasts = true;
 
         // Full-screen dark overlay
-        Image bg = MakeImage("BG", transform, new Color(0.02f, 0.01f, 0.01f, 0.97f));
+        Image bg = MakeImage("BG", panel, new Color(0.02f, 0.01f, 0.01f, 0.97f));
         StretchFull(bg.rectTransform);
 
         // Vertical red stripe accent left
-        Image stripe = MakeImage("Stripe", transform, new Color(0.72f, 0.06f, 0.06f, 0.90f));
+        Image stripe = MakeImage("Stripe", panel, new Color(0.72f, 0.06f, 0.06f, 0.90f));
         RectTransform sr = stripe.rectTransform;
         sr.anchorMin = new Vector2(0f, 0f); sr.anchorMax = new Vector2(0f, 1f);
         sr.pivot     = new Vector2(0f, 0.5f);
@@ -143,52 +157,52 @@ public class GameOverScreen : MonoBehaviour
         sr.sizeDelta = new Vector2(6f, 0f);
 
         // ── Title ────────────────────────────────────────────────
-        titleText = MakeText("Title", transform,
+        titleText = MakeText("Title", panel,
             "<color=#CC1111>GAME</color>  <color=#FFFFFF>OVER</color>",
             72, FontStyle.Bold, TextAnchor.UpperCenter);
         Anchor(titleText.rectTransform, new Vector2(0.5f,1f), new Vector2(0.5f,1f),
                new Vector2(0f,-80f), new Vector2(700f, 90f));
 
         // ── Stats row ────────────────────────────────────────────
-        killsText = MakeText("Kills", transform, "", 20, FontStyle.Normal, TextAnchor.MiddleCenter);
+        killsText = MakeText("Kills", panel, "", 20, FontStyle.Normal, TextAnchor.MiddleCenter);
         killsText.color = new Color(0.90f, 0.30f, 0.30f);
         Anchor(killsText.rectTransform, new Vector2(0.5f,0.5f), new Vector2(0.5f,0.5f),
                new Vector2(-280f, 80f), new Vector2(240f, 120f));
 
-        scoreText = MakeText("Score", transform, "", 20, FontStyle.Normal, TextAnchor.MiddleCenter);
+        scoreText = MakeText("Score", panel, "", 20, FontStyle.Normal, TextAnchor.MiddleCenter);
         scoreText.color = new Color(1f, 0.85f, 0.25f);
         Anchor(scoreText.rectTransform, new Vector2(0.5f,0.5f), new Vector2(0.5f,0.5f),
                new Vector2(0f, 80f), new Vector2(240f, 120f));
 
-        waveText = MakeText("Wave", transform, "", 20, FontStyle.Normal, TextAnchor.MiddleCenter);
+        waveText = MakeText("Wave", panel, "", 20, FontStyle.Normal, TextAnchor.MiddleCenter);
         waveText.color = new Color(0.40f, 0.85f, 1.00f);
         Anchor(waveText.rectTransform, new Vector2(0.5f,0.5f), new Vector2(0.5f,0.5f),
                new Vector2(280f, 80f), new Vector2(240f, 120f));
 
         // Divider line
-        Image div = MakeImage("Divider", transform, new Color(0.5f,0.5f,0.5f,0.30f));
+        Image div = MakeImage("Divider", panel, new Color(0.5f,0.5f,0.5f,0.30f));
         Anchor(div.rectTransform, new Vector2(0.5f,0.5f), new Vector2(0.5f,0.5f),
                new Vector2(0f, 18f), new Vector2(650f, 1.5f));
 
         // ── High score ────────────────────────────────────────────
-        highScoreText = MakeText("HiScore", transform, "", 15, FontStyle.Normal, TextAnchor.MiddleCenter);
+        highScoreText = MakeText("HiScore", panel, "", 15, FontStyle.Normal, TextAnchor.MiddleCenter);
         highScoreText.color = new Color(0.70f, 0.70f, 0.70f);
         Anchor(highScoreText.rectTransform, new Vector2(0.5f,0.5f), new Vector2(0.5f,0.5f),
                new Vector2(0f, -30f), new Vector2(650f, 36f));
 
         // ── Tip / personal best ───────────────────────────────────
-        tipText = MakeText("Tip", transform, "", 17, FontStyle.Italic, TextAnchor.MiddleCenter);
+        tipText = MakeText("Tip", panel, "", 17, FontStyle.Italic, TextAnchor.MiddleCenter);
         tipText.color = new Color(1f, 0.85f, 0.35f);
         Anchor(tipText.rectTransform, new Vector2(0.5f,0.5f), new Vector2(0.5f,0.5f),
                new Vector2(0f, -75f), new Vector2(600f, 36f));
 
         // ── Buttons ───────────────────────────────────────────────
-        restartBtn = MakeButton("Restart", transform, "RESTART",
+        restartBtn = MakeButton("Restart", panel, "RESTART",
             new Color(0.72f, 0.06f, 0.06f), new Color(0.90f, 0.12f, 0.12f),
             new Vector2(-100f, -160f), new Vector2(200f, 52f));
         restartBtn.onClick.AddListener(Restart);
 
-        quitBtn = MakeButton("Quit", transform, "QUIT",
+        quitBtn = MakeButton("Quit", panel, "QUIT",
             new Color(0.18f, 0.18f, 0.20f), new Color(0.28f, 0.28f, 0.32f),
             new Vector2(100f, -160f), new Vector2(200f, 52f));
         quitBtn.onClick.AddListener(Quit);
@@ -249,6 +263,7 @@ public class GameOverScreen : MonoBehaviour
         // Label
         Text lbl    = MakeText(name + "_Label", go.transform, label, 18, FontStyle.Bold, TextAnchor.MiddleCenter);
         lbl.color   = Color.white;
+        lbl.raycastTarget = false;
         StretchFull(lbl.rectTransform);
 
         return btn;

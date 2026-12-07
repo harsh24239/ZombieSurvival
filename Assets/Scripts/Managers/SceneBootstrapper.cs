@@ -1,5 +1,5 @@
-using System.Collections;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 /// <summary>
 /// Automatically bootstraps required scene components at startup:
@@ -28,66 +28,41 @@ public class SceneBootstrapper : MonoBehaviour
         }
     }
 
-    private void OnEnable()
-    {
-        AudioSettings.OnAudioConfigurationChanged += HandleAudioConfigChanged;
-    }
-
-    private void OnDisable()
-    {
-        AudioSettings.OnAudioConfigurationChanged -= HandleAudioConfigChanged;
-    }
-
-    private void HandleAudioConfigChanged(bool deviceWasChanged)
-    {
-        if (deviceWasChanged)
-        {
-            AudioConfiguration config = AudioSettings.GetConfiguration();
-            AudioSettings.Reset(config);
-        }
-    }
-
     private void Start()
     {
-        StartCoroutine(LateSetup());
-    }
-
-    private IEnumerator LateSetup()
-    {
-        yield return null; // wait one frame for all Start() methods
-
-        // Set up atmospheric sky color if using default Unity skybox
-        RenderSettings.fogColor = new Color(0.12f, 0.15f, 0.20f);
-        RenderSettings.fogDensity = 0.003f;
-        RenderSettings.fogMode = FogMode.Exponential;
         RenderSettings.fog = true;
-        RenderSettings.ambientLight = new Color(0.30f, 0.34f, 0.40f);
-        RenderSettings.ambientIntensity = 1.25f;
+        RenderSettings.fogColor = new Color(0.15f, 0.19f, 0.24f);
+        RenderSettings.fogMode = FogMode.Exponential;
+        RenderSettings.fogDensity = 0.0075f;
+        RenderSettings.ambientMode = AmbientMode.Trilight;
+        RenderSettings.ambientSkyColor = new Color(0.44f, 0.49f, 0.58f);
+        RenderSettings.ambientEquatorColor = new Color(0.27f, 0.32f, 0.39f);
+        RenderSettings.ambientGroundColor = new Color(0.20f, 0.21f, 0.25f);
 
-        // Ensure moon / directional light is bright and clear
-        Light[] lights = FindObjectsByType<Light>(FindObjectsInactive.Exclude);
-        foreach (Light l in lights)
+        Light moon = RenderSettings.sun;
+        if (moon != null)
         {
-            if (l.type == LightType.Directional)
-            {
-                l.color = new Color(0.68f, 0.76f, 0.92f);
-                l.intensity = 0.85f;
-                l.shadows = LightShadows.Soft;
-            }
+            moon.color = new Color(0.72f, 0.82f, 1f);
+            moon.intensity = 1.22f;
+            moon.shadows = LightShadows.Soft;
         }
 
-        // === Minimap compass (screen-space direction indicator) ===
+        Camera playerCamera = Camera.main;
+        ProceduralMapGenerator district = FindAnyObjectByType<ProceduralMapGenerator>();
+        if (playerCamera != null && (district == null || !district.ApplyDistrictAtmosphere(playerCamera, moon)))
+        {
+            playerCamera.clearFlags = CameraClearFlags.SolidColor;
+            playerCamera.backgroundColor = RenderSettings.fogColor;
+        }
+
         if (showMiniCompass)
-        {
             SpawnCompass();
-        }
     }
-
 
     private void SpawnCompass()
     {
         // Find existing Canvas created by GameHUDUI
-        Canvas canvas = FindAnyObjectByType<Canvas>();
+        Canvas canvas = FindAnyObjectByType<GameHUDUI>()?.HudCanvas;
         if (canvas == null) return;
 
         GameObject compassGO = new GameObject("CompassIndicator");
@@ -148,7 +123,7 @@ public class CompassHUD : MonoBehaviour
 
         float yaw = camTrans.eulerAngles.y; // 0-360
         string dir = GetDirectionLabel(yaw);
-        label.text = $"◂ {dir} ({Mathf.RoundToInt(yaw)}°) ▸";
+        label.text = $"{dir}   {Mathf.RoundToInt(yaw) % 360:000}°";
     }
 
     private string GetDirectionLabel(float yaw)

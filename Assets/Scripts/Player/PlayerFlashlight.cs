@@ -17,7 +17,10 @@ public class PlayerFlashlight : MonoBehaviour
     [SerializeField] private Color lightColor = new Color(0.96f, 0.98f, 1.0f);
 
     private Light flashlight;
-    private AudioSource audioSource;
+    private float remainingCharge = 1f;
+    private bool usesBatteries;
+    private bool vehicleMode;
+    private bool requestedOn;
 
     private void Awake()
     {
@@ -30,7 +33,7 @@ public class PlayerFlashlight : MonoBehaviour
         Transform existing = transform.Find("PlayerFlashlightSource");
         GameObject lightGO = existing != null ? existing.gameObject : new GameObject("PlayerFlashlightSource");
         lightGO.transform.SetParent(transform, false);
-        lightGO.transform.localPosition = new Vector3(0.25f, -0.15f, 0.35f);
+        lightGO.transform.localPosition = new Vector3(0.11f, -0.06f, 0.73f);
         lightGO.transform.localRotation = Quaternion.identity;
 
         flashlight = lightGO.GetComponent<Light>();
@@ -45,11 +48,18 @@ public class PlayerFlashlight : MonoBehaviour
         flashlight.intensity = intensity;
         flashlight.color = lightColor;
         flashlight.shadows = LightShadows.Soft;
+        requestedOn = startsOn;
         flashlight.enabled = startsOn;
     }
 
     private void Update()
     {
+        if (usesBatteries && flashlight.enabled)
+        {
+            remainingCharge = Mathf.Max(0f, remainingCharge - Time.deltaTime / 450f);
+            if (remainingCharge <= 0f) UpdateLight();
+        }
+        if (vehicleMode || Time.timeScale == 0f) return;
         if (Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame)
         {
             ToggleFlashlight();
@@ -60,7 +70,29 @@ public class PlayerFlashlight : MonoBehaviour
     {
         if (flashlight != null)
         {
-            flashlight.enabled = !flashlight.enabled;
+            requestedOn = !requestedOn;
+            UpdateLight();
         }
+    }
+    public void EnableBatteryUsage() => usesBatteries = true;
+
+    public bool TryRecharge()
+    {
+        if (!usesBatteries || remainingCharge >= 0.98f) return false;
+        remainingCharge = 1f;
+        UpdateLight();
+        return true;
+    }
+
+    public void SetVehicleMode(bool active)
+    {
+        vehicleMode = active;
+        UpdateLight();
+    }
+
+    private void UpdateLight()
+    {
+        if (flashlight != null)
+            flashlight.enabled = requestedOn && !vehicleMode && remainingCharge > 0f;
     }
 }

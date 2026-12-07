@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AI;
 
 public class ZombieSpawner : MonoBehaviour
 {
@@ -11,10 +12,12 @@ public class ZombieSpawner : MonoBehaviour
     [Tooltip("Multiple realistic zombie prefabs (Zombie1, Zombie2, Zombie3, Zombie_Realistic, etc.)")]
     [SerializeField] private GameObject[] zombiePrefabs;
     [SerializeField] private GameObject zombiePrefab; // Legacy single slot
+    [SerializeField] private RuntimeAnimatorController importedHumanoidController;
 
     [Header("Monsters — mixed into the horde")]
     [Tooltip("Extra monster prefabs (Demon, Creep, ...) spawned alongside zombies")]
     [SerializeField] private GameObject[] monsterPrefabs;
+    [SerializeField, Min(1)] private int firstMonsterWave = 3;
     [Tooltip("Chance that any individual spawn is a monster instead of a zombie")]
     [Range(0f, 1f)] [SerializeField] private float monsterChance = 0.50f;
     [Tooltip("Minimum guaranteed monsters per wave (Demon & Creep)")]
@@ -45,6 +48,15 @@ public class ZombieSpawner : MonoBehaviour
     private int   currentScore;
     private bool  isWaveInProgress;
     private Transform playerTransform;
+    private PlayerHealth playerHealth;
+    private ProceduralMapGenerator district;
+    private NavMeshPath spawnPath;
+    private bool ready;
+    private bool exploring;
+    private Coroutine waveLoop;
+    private readonly List<GameObject> appearances = new();
+    private int nextAppearance;
+    private int nextPatrolRole;
 
     // ── Events ────────────────────────────────────────────────────
     public static event Action<int>      OnWaveStarted;
@@ -65,6 +77,7 @@ public class ZombieSpawner : MonoBehaviour
     {
         if (Instance != null && Instance != this) { Destroy(gameObject); return; }
         Instance = this;
+        spawnPath = new NavMeshPath();
 
         // Auto fallback: load Monster prefabs if not assigned
         if (monsterPrefabs == null || monsterPrefabs.Length == 0)
@@ -100,6 +113,10 @@ public class ZombieSpawner : MonoBehaviour
         {
             zombiePrefabs = new GameObject[] { zombiePrefab };
         }
+
+        if (zombiePrefabs != null)
+            foreach (GameObject candidate in zombiePrefabs)
+                if (candidate != null && !appearances.Contains(candidate)) appearances.Add(candidate);
     }
 
     private void Start()
@@ -121,13 +138,16 @@ public class ZombieSpawner : MonoBehaviour
 
         if (ph != null)
         {
+            playerHealth = ph;
             playerTransform = ph.transform;
+            district = FindAnyObjectByType<ProceduralMapGenerator>();
             ph.Death += HandlePlayerDeath;
             Debug.Log($"ZombieSpawner: Player found at {playerTransform.position}");
         }
         else
         {
             Debug.LogError("ZombieSpawner: Could not find PlayerHealth after 5s!");
+            yield break;
         }
 
         // Destroy any legacy scene-placed objects or blocky puppets
@@ -142,15 +162,26 @@ public class ZombieSpawner : MonoBehaviour
             Destroy(ob.gameObject);
         }
 
-        // Short intro delay, then begin wave loop
-        yield return new WaitForSeconds(2.5f);
-        StartCoroutine(WaveLoopRoutine());
+        if (zombiePrefab == null && !Array.Exists(zombiePrefabs ?? Array.Empty<GameObject>(), prefab => prefab != null)
+            && !Array.Exists(monsterPrefabs ?? Array.Empty<GameObject>(), prefab => prefab != null))
+        {
+            Debug.LogError("ZombieSpawner needs at least one enemy prefab.");
+            yield break;
+        }
+
+        exploring = district != null && district.GetComponent<DistrictExpedition>() != null;
+        ready = true;
+        if (!exploring)
+        {
+            yield return new WaitForSeconds(2.5f);
+            waveLoop = StartCoroutine(WaveLoopRoutine());
+        }
     }
 
     private void OnDestroy()
     {
-        PlayerHealth ph = FindAnyObjectByType<PlayerHealth>();
-        if (ph != null) ph.Death -= HandlePlayerDeath;
+        if (playerHealth != null) playerHealth.Death -= HandlePlayerDeath;
+        if (Instance == this) Instance = null;
     }
 
     private void HandlePlayerDeath() => StopAllCoroutines();
@@ -159,6 +190,19 @@ public class ZombieSpawner : MonoBehaviour
     //  WAVE LOOP
     // ─────────────────────────────────────────────────────────────
 
+    public bool BeginDefense()
+    {
+        if (!ready || waveLoop != null || playerHealth == null || playerHealth.IsDead) return false;
+        waveLoop = StartCoroutine(WaveLoopRoutine());
+        return true;
+    }
+
+    public bool TrySpawnPatrol(Vector3 point)
+    {
+        return ready && exploring && waveLoop == null && activeZombiesCount < maxActiveZombies
+            && playerHealth != null && !playerHealth.IsDead && SpawnSingleZombie(point);
+    }
+
     private IEnumerator WaveLoopRoutine()
     {
         while (true)
@@ -166,11 +210,10 @@ public class ZombieSpawner : MonoBehaviour
             currentWave++;
             totalZombiesInWave    = baseZombiesPerWave + (currentWave - 1) * zombiesAddedPerWave;
             zombiesRemainingToSpawn = totalZombiesInWave;
-            activeZombiesCount    = 0;
             monstersSpawnedInWave = 0;
             isWaveInProgress      = true;
 
-            Debug.Log($"ZombieSpawner: Wave {currentWave} starting — {totalZombiesInWave} enemies (guaranteed monsters: {Mathf.Max(minGuaranteedMonstersPerWave, currentWave)})");
+            Debug.Log($"ZombieSpawner: Wave {currentWave} starting — {totalZombiesInWave} enemies");
             OnWaveStarted?.Invoke(currentWave);
             NotifyZombieCountChanged();
 
@@ -180,8 +223,7 @@ public class ZombieSpawner : MonoBehaviour
                 while (activeZombiesCount >= maxActiveZombies)
                     yield return new WaitForSeconds(0.4f);
 
-                SpawnSingleZombie();
-                zombiesRemainingToSpawn--;
+                if (SpawnSingleZombie()) zombiesRemainingToSpawn--;
                 NotifyZombieCountChanged();
                 yield return new WaitForSeconds(timeBetweenSpawns);
             }
@@ -193,6 +235,13 @@ public class ZombieSpawner : MonoBehaviour
             isWaveInProgress = false;
             Debug.Log($"ZombieSpawner: Wave {currentWave} cleared!");
             OnWaveCompleted?.Invoke(currentWave);
+            if (exploring)
+            {
+                yield return new WaitForSeconds(3f);
+                OnInterWaveCountdown?.Invoke(0f);
+                waveLoop = null;
+                yield break;
+            }
 
             float timer = timeBetweenWaves;
             while (timer > 0f)
@@ -209,22 +258,23 @@ public class ZombieSpawner : MonoBehaviour
     //  SPAWN
     // ─────────────────────────────────────────────────────────────
 
-    private void SpawnSingleZombie()
+    private bool SpawnSingleZombie(Vector3? patrolPoint = null)
     {
-        Vector3 spawnPos = GetNextSpawnPosition();
+        if (!TryGetSpawnPosition(out Vector3 spawnPos, patrolPoint)) return false;
 
-        ZombieType variant = ChooseVariantForWave(currentWave);
-        float hpMult   = Mathf.Pow(healthMultiplierPerWave, currentWave - 1);
-        float spdMult  = Mathf.Pow(speedMultiplierPerWave,  currentWave - 1);
-        int   scoreVal = 100 * currentWave;
+        int wave = Mathf.Max(1, currentWave);
+        ZombieType variant = patrolPoint.HasValue ? ChoosePatrolRole() : ChooseVariantForWave(wave);
+        float hpMult   = Mathf.Pow(healthMultiplierPerWave, wave - 1);
+        float spdMult  = Mathf.Pow(speedMultiplierPerWave,  wave - 1);
+        int   scoreVal = 100 * wave;
 
-        // Guaranteed monster calculation: ensure at least minGuaranteedMonstersPerWave per wave + 50% random chance
-        int guaranteedGoal = Mathf.Max(minGuaranteedMonstersPerWave, currentWave);
+        // Introduce special enemies after the opening zombie waves.
+        int guaranteedGoal = Mathf.Min(minGuaranteedMonstersPerWave + Mathf.Max(0, currentWave - firstMonsterWave) / 3, 4);
         int remainingQuota = zombiesRemainingToSpawn;
         bool mustSpawnMonster = (guaranteedGoal - monstersSpawnedInWave) >= remainingQuota && monstersSpawnedInWave < guaranteedGoal;
 
         GameObject prefab = null;
-        bool isMonster = monsterPrefabs != null && monsterPrefabs.Length > 0
+        bool isMonster = !patrolPoint.HasValue && currentWave >= firstMonsterWave && monsterPrefabs != null && monsterPrefabs.Length > 0
                          && (mustSpawnMonster || UnityEngine.Random.value < monsterChance);
 
         if (isMonster)
@@ -246,19 +296,15 @@ public class ZombieSpawner : MonoBehaviour
 
         if (!isMonster)
         {
-            if (zombiePrefabs != null && zombiePrefabs.Length > 0)
-            {
-                // Filter out any null entries
-                var valid = new List<GameObject>();
-                foreach (var zp in zombiePrefabs) { if (zp != null) valid.Add(zp); }
-                if (valid.Count > 0)
-                {
-                    prefab = valid[UnityEngine.Random.Range(0, valid.Count)];
-                }
-            }
+            if (appearances.Count > 0) prefab = appearances[nextAppearance++ % appearances.Count];
             if (prefab == null && zombiePrefab != null)
             {
                 prefab = zombiePrefab;
+            }
+            if (prefab == null && monsterPrefabs != null)
+            {
+                prefab = Array.Find(monsterPrefabs, candidate => candidate != null);
+                isMonster = prefab != null;
             }
         }
 
@@ -266,7 +312,6 @@ public class ZombieSpawner : MonoBehaviour
         {
             case ZombieType.Runner:  hpMult *= 0.8f;  spdMult *= 1.4f; scoreVal = (int)(scoreVal * 1.5f); break;
             case ZombieType.Tank:    hpMult *= 2.5f;  spdMult *= 0.7f; scoreVal *= 3; break;
-            case ZombieType.Crawler: hpMult *= 0.9f;  spdMult *= 1.3f; scoreVal = (int)(scoreVal * 1.8f); break;
         }
 
         // Monsters are tougher elites — double HP, double score
@@ -278,15 +323,14 @@ public class ZombieSpawner : MonoBehaviour
 
         if (prefab == null)
         {
-            Debug.LogError("ZombieSpawner: No valid zombie or monster prefab available to spawn!");
-            return;
+            return false;
         }
 
         activeZombiesCount++;
 
         // ── REAL prefab (zombie or monster) ─────────────────────────
         GameObject z = Instantiate(prefab, spawnPos, Quaternion.identity);
-        z.name = isMonster ? $"Monster_{variant}" : $"Zombie_{variant}";
+        z.name = isMonster ? $"Monster_{variant}" : $"{prefab.name}_{variant}";
         z.SetActive(true);
 
         // Make sure collider exists (root or children)
@@ -304,15 +348,24 @@ public class ZombieSpawner : MonoBehaviour
         rb.useGravity  = false;
 
         // Health + animated controller
-        ZombieHealth health = z.GetComponent<ZombieHealth>() ?? z.GetComponentInChildren<ZombieHealth>();
+        ZombieHealth health = z.GetComponentInChildren<ZombieHealth>();
         if (health == null) health = z.AddComponent<ZombieHealth>();
 
-        AnimatedZombieController ctrl = z.GetComponent<AnimatedZombieController>() ?? z.GetComponentInChildren<AnimatedZombieController>();
-        if (ctrl == null) ctrl = z.AddComponent<AnimatedZombieController>();
+        AnimatedZombieController ctrl = z.GetComponentInChildren<AnimatedZombieController>();
+        if (ctrl == null)
+        {
+            ctrl = z.AddComponent<AnimatedZombieController>();
+            Animator imported = z.GetComponentInChildren<Animator>();
+            if (!isMonster && importedHumanoidController != null && imported != null
+                && imported.avatar != null && imported.avatar.isHuman)
+                imported.runtimeAnimatorController = importedHumanoidController;
+        }
 
         health.Initialize(hpMult, scoreVal);
         ctrl.Configure(variant, spdMult, 1f);
         ctrl.IsMonster = isMonster;
+        if (patrolPoint.HasValue) ctrl.SetPatrol(patrolPoint.Value);
+        else ctrl.HearNoise(playerTransform.position, 100f);
         health.OnDied += HandleZombieDied;
 
         // Ensure Animators on the spawned object are active and not culled
@@ -329,10 +382,15 @@ public class ZombieSpawner : MonoBehaviour
         }
 
         // Scale Tank larger (monsters are already big — don't double-scale)
-        if (variant == ZombieType.Tank && !isMonster)
-            z.transform.localScale = Vector3.one * 1.45f;
+        if (!isMonster)
+        {
+            float height = UnityEngine.Random.Range(0.95f, 1.055f);
+            float build = variant == ZombieType.Tank ? 1.15f : variant == ZombieType.Runner ? 0.94f : 1f;
+            Vector3 scale = z.transform.localScale;
+            z.transform.localScale = Vector3.Scale(scale, new Vector3(build * height, height, build * height));
+        }
 
-        Debug.Log($"ZombieSpawner: Spawned {(isMonster ? "MONSTER" : "REAL")} {variant} ({prefab.name}) at {spawnPos}");
+        return true;
     }
 
     private ZombieType ChooseVariantForWave(int wave)
@@ -343,64 +401,71 @@ public class ZombieSpawner : MonoBehaviour
         {
             if (r < 0.20f) return ZombieType.Tank;
             if (r < 0.45f) return ZombieType.Runner;
-            if (r < 0.65f) return ZombieType.Crawler;
         }
         else if (r < 0.35f) return ZombieType.Runner;
         return ZombieType.Standard;
     }
 
+    private ZombieType ChoosePatrolRole() => (nextPatrolRole++ % 5) switch
+    {
+        2 => ZombieType.Runner,
+        4 => ZombieType.Tank,
+        _ => ZombieType.Standard
+    };
+
     // ─────────────────────────────────────────────────────────────
     //  SPAWN POSITION — guaranteed above ground
     // ─────────────────────────────────────────────────────────────
 
-    private Vector3 GetNextSpawnPosition()
+    private bool TryGetSpawnPosition(out Vector3 position, Vector3? patrolPoint)
     {
-        Vector3 center = playerTransform != null
-            ? playerTransform.position
-            : Vector3.zero;
-
-        // Try scene spawn points first — but validate they are above ground
-        if (spawnPoints != null && spawnPoints.Length > 0)
+        position = default;
+        if (district == null)
         {
-            Transform sp = spawnPoints[UnityEngine.Random.Range(0, spawnPoints.Length)];
-            if (sp != null)
+            if (spawnPoints == null || spawnPoints.Length == 0) return false;
+            int offset = UnityEngine.Random.Range(0, spawnPoints.Length);
+            for (int i = 0; i < spawnPoints.Length; i++)
             {
-                Vector3 p = sp.position;
-                p.y = FindGroundY(p) + 0.1f;
-                return p;
+                Transform point = spawnPoints[(offset + i) % spawnPoints.Length];
+                if (point == null) continue;
+                position = point.position;
+                return true;
             }
+            return false;
         }
 
-        // Random ring around player (35–65 m away)
-        for (int attempt = 0; attempt < 20; attempt++)
+        if (!NavMesh.SamplePosition(playerTransform.position, out NavMeshHit destination, 2.5f, NavMesh.AllAreas))
+            return false;
+
+        IReadOnlyList<Vector3> candidates = district.StreetSpawns;
+        if (candidates.Count == 0) return false;
+
+        int first = UnityEngine.Random.Range(0, candidates.Count);
+        for (int i = 0; i < candidates.Count; i++)
         {
-            float angle  = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
-            float radius = UnityEngine.Random.Range(35f, 65f);
-            Vector3 candidate = center + new Vector3(
-                Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
-
-            // Keep inside map bounds
-            candidate.x = Mathf.Clamp(candidate.x, -130f, 130f);
-            candidate.z = Mathf.Clamp(candidate.z, -130f, 130f);
-            
-            Vector3 high = new Vector3(candidate.x, 50f, candidate.z);
-            if (Physics.Raycast(high, Vector3.down, out RaycastHit hit, 100f))
+            Vector3 candidate = candidates[(first + i) % candidates.Count];
+            float distance = Vector3.Distance(candidate, playerTransform.position);
+            if (patrolPoint.HasValue)
             {
-                candidate.y = hit.point.y + 0.1f;
-                return candidate;
+                if (distance < 11f || distance > 32f ||
+                    (candidate - patrolPoint.Value).sqrMagnitude > 26f * 26f) continue;
             }
+            else if (distance < 19f || distance > 48f) continue;
+            if (!Physics.Raycast(candidate + Vector3.up * 1.2f, Vector3.down, out RaycastHit ground, 1.5f,
+                    Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) || !district.IsStreetSupport(ground.collider))
+                continue;
+            if (!NavMesh.SamplePosition(ground.point, out NavMeshHit spawn, 0.65f, NavMesh.AllAreas)) continue;
+            if (Physics.CheckCapsule(spawn.position + Vector3.up * 0.45f, spawn.position + Vector3.up * 1.55f,
+                    0.39f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+                continue;
+            if (!NavMesh.CalculatePath(spawn.position, destination.position, NavMesh.AllAreas, spawnPath)
+                || spawnPath.status != NavMeshPathStatus.PathComplete)
+                continue;
+
+            position = spawn.position;
+            return true;
         }
-
-        return new Vector3(center.x + 40f, 0.1f, center.z);
-    }
-
-    /// Cast a ray downward from high up to find the actual ground Y.
-    private float FindGroundY(Vector3 xz)
-    {
-        Vector3 high = new Vector3(xz.x, 50f, xz.z);
-        if (Physics.Raycast(high, Vector3.down, out RaycastHit hit, 100f))
-            return hit.point.y;
-        return 0f;
+        return false;
     }
 
     // ─────────────────────────────────────────────────────────────

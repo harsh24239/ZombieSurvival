@@ -134,7 +134,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &101
 Transform:
   m_ObjectHideFlags: 0
@@ -167,7 +167,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &111
 Transform:
   m_ObjectHideFlags: 0
@@ -202,7 +202,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &121
 Transform:
   m_ObjectHideFlags: 0
@@ -235,7 +235,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &131
 Transform:
   m_ObjectHideFlags: 0
@@ -268,7 +268,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &141
 Transform:
   m_ObjectHideFlags: 0
@@ -1621,7 +1621,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &901
 Transform:
   m_ObjectHideFlags: 0
@@ -1748,7 +1748,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &911
 Transform:
   m_ObjectHideFlags: 0
@@ -2651,7 +2651,6 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 2001}
-  - component: {fileID: 2002}
   - component: {fileID: 2003}
   - component: {fileID: 2004}
   - component: {fileID: 2005}
@@ -2670,38 +2669,15 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 2000}
   serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 1.2, z: 0}
+  m_LocalRotation: {x: 0, y: 1, z: 0, w: 0}
+  m_LocalPosition: {x: 16, y: 1.2, z: -8.65}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 2011}
   - {fileID: 2021}
   m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
---- !u!136 &2002
-CapsuleCollider:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 2000}
-  m_Material: {fileID: 0}
-  m_IncludeLayers:
-    serializedVersion: 2
-    m_Bits: 0
-  m_ExcludeLayers:
-    serializedVersion: 2
-    m_Bits: 0
-  m_LayerOverridePriority: 0
-  m_IsTrigger: 0
-  m_ProvidesContacts: 0
-  m_Enabled: 1
-  serializedVersion: 2
-  m_Radius: 0.45
-  m_Height: 2
-  m_Direction: 1
-  m_Center: {x: 0, y: 0, z: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 180, z: 0}
 --- !u!114 &2003
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -2718,11 +2694,6 @@ MonoBehaviour:
   sprintSpeed: 7
   jumpHeight: 1.2
   gravity: -20
-  groundCheck: {fileID: 2021}
-  groundCheckRadius: 0.25
-  groundMask:
-    serializedVersion: 2
-    m_Bits: 4294967295
   maxStamina: 100
   staminaDrainRate: 25
   staminaRegenRate: 18
@@ -2967,6 +2938,7 @@ GameObject:
   - component: {fileID: 9000002}
   - component: {fileID: 9000003}
   - component: {fileID: 9000004}
+  - component: {fileID: 9000005}
   m_Layer: 0
   m_Name: GameManager
   m_TagString: Untagged
@@ -3028,16 +3000,19 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ZombieSpawner
   zombiePrefabs:
+  - {fileID: 814792910481634511, guid: 316441272450f4070b4fb5140e19bb6e, type: 3}
+  - {fileID: 1998371697940912222, guid: d58be77cba3adf54cb14b15052b86514, type: 3}
   - {fileID: 62560855283024893, guid: 0419dfb73c7ba4d05a7df2a13b5e4d47, type: 3}
+  - {fileID: 4803014352389650695, guid: 06cb2b131fe009c47a523671a8fa9ed8, type: 3}
   - {fileID: 4493914613880827488, guid: 6dc4cf4496348884d8ee27743ae38562, type: 3}
-  - {fileID: 4493914613880827488, guid: eaafeaeeb7b830d4da435d6482e987c4, type: 3}
-  - {fileID: 4493914613880827488, guid: 6e147cf7950c44342898c558c422894b, type: 3}
   zombiePrefab: {fileID: 62560855283024893, guid: 0419dfb73c7ba4d05a7df2a13b5e4d47, type: 3}
+  importedHumanoidController: {fileID: 9100000, guid: 51489d57a747c4f059486f33838e366f, type: 2}
   monsterPrefabs:
   - {fileID: 6300905725020073561, guid: fa05a1065bba04f148fc5fd0846f3846, type: 3}
   - {fileID: 1785213155629207694, guid: 618df37b6114943a4b50e533cd7542f4, type: 3}
-  monsterChance: 0.5
-  minGuaranteedMonstersPerWave: 2
+  firstMonsterWave: 3
+  monsterChance: 0.22
+  minGuaranteedMonstersPerWave: 1
   spawnPoints: []
   baseZombiesPerWave: 8
   zombiesAddedPerWave: 4
@@ -3046,6 +3021,46 @@ MonoBehaviour:
   healthMultiplierPerWave: 1.15
   speedMultiplierPerWave: 1.05
   maxActiveZombies: 12
+--- !u!114 &9000005
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 9000001}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 976a5ade3a42844d1b165a739ac405d1, type: 3}
+  m_Name:
+  m_EditorClassIdentifier: Assembly-CSharp::ProceduralMapGenerator
+  gridWidth: 9
+  gridDepth: 9
+  cellSize: 16
+  citySeed: 2418
+  generateGround: 1
+  generateBuildings: 1
+  generateRoads: 1
+  generateBarricades: 1
+  generateStreetLights: 1
+  generateDebris: 1
+  generateBurnBarrels: 1
+  carPrefabs:
+  - {fileID: 919132149155446097, guid: 5c00581756be4448e9ad10b279246b5b, type: 3}
+  - {fileID: 1098664898953688, guid: d6e2601c4f144db459adb4f5e7affc65, type: 3}
+  asphaltTexture: {fileID: 2800000, guid: 87b1ab5b6a2bd494183fb72753846c39, type: 3}
+  concreteTexture: {fileID: 2800000, guid: f0483eb2d67c34f0685c0a84ee9280f1, type: 3}
+  enableExpedition: 1
+  driveableWagon: {fileID: 919132149155446097, guid: 4c906713350f84513b5906f80cf6d90c, type: 3}
+  districtDusk: {fileID: 4800000, guid: e7b6bf295557a488b8d820b6c40fa82f, type: 3}
+  districtSignText: {fileID: 4800000, guid: b334f57b055040dd916d1c9e2cd5b618, type: 3}
+  brickTexture: {fileID: 2800000, guid: 0fc78a37989e18d4a87496cdb6c6612c, type: 3}
+  transitShelter: {fileID: 919132149155446097, guid: 8e62b6a99db064f768932444823c6ed0, type: 3}
+  streetTree: {fileID: 1407229615668976, guid: 1ce022d65e1e7b84d9e5ae4a479c39ba, type: 3}
+  survivorModels:
+  - {fileID: 3989931881015276717, guid: 253e338a5c21f2d4691b62c2411dbf0d, type: 3}
+  - {fileID: 9064580088405009711, guid: 2d9271186b9b6394698643d253e56181, type: 3}
+  - {fileID: 1315923550000629945, guid: 875a2010d705b604f8a5d36dd1a8b485, type: 3}
+  laundryTile: {fileID: 2800000, guid: 85ac55597b97403c82fc6601a93cf241, type: 3}
 --- !u!1 &123128122
 GameObject:
   m_ObjectHideFlags: 0
@@ -3614,7 +3629,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &1377191061
 Transform:
   m_ObjectHideFlags: 0

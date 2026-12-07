@@ -27,6 +27,7 @@ public class AssaultRifleController : MonoBehaviour
     private bool  isFiring;    // left mouse held
     private bool  isAiming;
 
+    private Transform muzzle;
     private Camera         playerCamera;
     private PlayerHealth   playerHealth;
     private CameraController camCtrl;
@@ -37,6 +38,7 @@ public class AssaultRifleController : MonoBehaviour
     private void Awake()
     {
         playerCamera = Camera.main;
+        muzzle = transform.Find("Muzzle");
         playerHealth = FindAnyObjectByType<PlayerHealth>();
         camCtrl      = FindAnyObjectByType<CameraController>();
         currentAmmo  = magazineSize;
@@ -46,10 +48,24 @@ public class AssaultRifleController : MonoBehaviour
     private void OnEnable()
     {
         WeaponEvents.InvokeAmmoChanged(currentAmmo, magazineSize);
-        WeaponEvents.InvokeWeaponSwitched("ASSAULT RIFLE");
-        WeaponEvents.InvokeAimState(false);
+        WeaponEvents.InvokeReloadStatus(isReloading);
         isAiming  = false;
         isFiring  = false;
+    }
+
+    private void OnDisable()
+    {
+        if (!isAiming) return;
+        isAiming = false;
+        if (camCtrl != null) camCtrl.SetAiming(false);
+        WeaponEvents.InvokeAimState(false);
+    }
+
+    private void OnDestroy()
+    {
+        Destroy(flashMat);
+        Destroy(tracerMat);
+        Destroy(impactMat);
     }
 
     private void Update()
@@ -84,6 +100,7 @@ public class AssaultRifleController : MonoBehaviour
         float interval = 60f / Mathf.Max(fireRate, 1f);
         nextFireTime = Time.time + interval;
         currentAmmo--;
+        WeaponEvents.InvokeShot();
         WeaponEvents.InvokeAmmoChanged(currentAmmo, magazineSize);
 
         if (playerCamera == null) return;
@@ -97,8 +114,6 @@ public class AssaultRifleController : MonoBehaviour
             Random.Range(-spread, spread), 0f) * ray.direction;
 
         bool hit = Physics.Raycast(ray.origin, dir, out RaycastHit rh, maxRange, ~0, QueryTriggerInteraction.Ignore);
-        if (!hit)
-            hit = Physics.SphereCast(ray.origin, 0.22f, dir, out rh, maxRange, ~0, QueryTriggerInteraction.Ignore);
 
         Vector3 end = hit ? rh.point : ray.origin + dir * maxRange;
         SpawnTracer(ray.origin, end);
@@ -155,7 +170,9 @@ public class AssaultRifleController : MonoBehaviour
         GameObject go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         go.name = "AR_Flash";
         Destroy(go.GetComponent<Collider>());
-        if (playerCamera != null)
+        if (muzzle != null)
+            go.transform.position = muzzle.position;
+        else if (playerCamera != null)
             go.transform.position = playerCamera.transform.position
                                   + playerCamera.transform.forward * 0.6f
                                   + playerCamera.transform.right   * 0.12f

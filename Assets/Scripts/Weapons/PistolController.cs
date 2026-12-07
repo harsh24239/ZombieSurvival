@@ -79,11 +79,37 @@ public sealed class PistolController : MonoBehaviour
         currentAmmo = magazineSize;
     }
 
-    private void Start()
+    private void OnEnable()
+    {
+        PublishState();
+    }
+
+    public void SetViewModelMuzzle(Transform muzzleTransform) => muzzle = muzzleTransform;
+
+    public void PublishState()
     {
         OnAmmoChanged?.Invoke(currentAmmo, magazineSize);
         WeaponEvents.InvokeAmmoChanged(currentAmmo, magazineSize);
-        WeaponEvents.InvokeWeaponSwitched("PISTOL");
+        OnReloadStatusChanged?.Invoke(isReloading);
+        WeaponEvents.InvokeReloadStatus(isReloading);
+    }
+
+    private void OnDisable()
+    {
+        if (laserLine != null) laserLine.enabled = false;
+        if (!isAiming) return;
+        isAiming = false;
+        if (cameraController != null) cameraController.SetAiming(false);
+        OnAimStateChanged?.Invoke(false);
+        WeaponEvents.InvokeAimState(false);
+    }
+
+    private void OnDestroy()
+    {
+        if (laserLine != null) Destroy(laserLine.gameObject);
+        Destroy(muzzleFlashMaterial);
+        Destroy(tracerMaterial);
+        Destroy(impactEffectMaterial);
     }
 
     private void OnValidate()
@@ -255,6 +281,7 @@ public sealed class PistolController : MonoBehaviour
 
         nextAllowedFireTime = Time.time + secondsBetweenShots;
         currentAmmo--;
+        WeaponEvents.InvokeShot();
 
         OnAmmoChanged?.Invoke(currentAmmo, magazineSize);
         WeaponEvents.InvokeAmmoChanged(currentAmmo, magazineSize);

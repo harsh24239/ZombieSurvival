@@ -9,12 +9,7 @@ public sealed class PlayerController : MonoBehaviour
     [SerializeField, Min(0f)] private float walkingSpeed = 4f;
     [SerializeField, Min(0f)] private float sprintSpeed = 7f;
     [SerializeField, Min(0f)] private float jumpHeight = 1.2f;
-    [SerializeField, Min(0f)] private float gravity = -20f;
-
-    [Header("Ground Detection")]
-    [SerializeField] private Transform groundCheck;
-    [SerializeField, Min(0.01f)] private float groundCheckRadius = 0.25f;
-    [SerializeField] private LayerMask groundMask = ~0;
+    [SerializeField, Range(-60f, -0.01f)] private float gravity = -20f;
 
     [Header("Stamina")]
     [SerializeField, Min(1f)] private float maxStamina = 100f;
@@ -78,7 +73,7 @@ public sealed class PlayerController : MonoBehaviour
             return;
         }
 
-        bool isGrounded = IsGrounded();
+        bool isGrounded = characterController.isGrounded;
 
         if (isGrounded && verticalVelocity < 0f)
         {
@@ -115,12 +110,6 @@ public sealed class PlayerController : MonoBehaviour
 
         float currentSpeed = IsSprinting ? sprintSpeed : walkingSpeed;
 
-        characterController.Move(
-            moveDirection *
-            currentSpeed *
-            Time.deltaTime
-        );
-
         if (isGrounded && ReadJumpPressed())
         {
             verticalVelocity =
@@ -131,14 +120,11 @@ public sealed class PlayerController : MonoBehaviour
                 );
         }
 
-        verticalVelocity +=
-            gravity * Time.deltaTime;
-
-        characterController.Move(
-            Vector3.up *
-            verticalVelocity *
-            Time.deltaTime
-        );
+        verticalVelocity += gravity * Time.deltaTime;
+        Vector3 velocity = moveDirection * currentSpeed + Vector3.up * verticalVelocity;
+        CollisionFlags collision = characterController.Move(velocity * Time.deltaTime);
+        if ((collision & CollisionFlags.Above) != 0 && verticalVelocity > 0f)
+            verticalVelocity = 0f;
     }
 
     // =========================================================
@@ -236,40 +222,4 @@ public sealed class PlayerController : MonoBehaviour
         ).normalized;
     }
 
-    private bool IsGrounded()
-    {
-        if (characterController != null && characterController.isGrounded)
-        {
-            return true;
-        }
-
-        Vector3 checkPosition =
-            groundCheck != null
-                ? groundCheck.position
-                : transform.position +
-                  Vector3.down *
-                  (characterController != null ? characterController.height * 0.5f : 1f);
-
-        return Physics.CheckSphere(
-            checkPosition,
-            groundCheckRadius,
-            groundMask,
-            QueryTriggerInteraction.Ignore
-        );
-    }
-
-    private void OnDrawGizmosSelected()
-    {
-        Gizmos.color = Color.yellow;
-
-        Vector3 checkPosition =
-            groundCheck != null
-                ? groundCheck.position
-                : transform.position + Vector3.down;
-
-        Gizmos.DrawWireSphere(
-            checkPosition,
-            groundCheckRadius
-        );
-    }
 }

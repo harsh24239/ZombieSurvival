@@ -1,214 +1,309 @@
 using UnityEngine;
 using UnityEngine.AI;
 
-/// <summary>
-/// Controls a real animated zombie using the Animator component.
-/// Attach this to the ShirtlessZombie_FREE_URP prefab (or any
-/// humanoid zombie prefab with an Animator).
-///
-/// Required Animator Parameters (bool/trigger):
-///   "IsWalking"  (Bool)   — set true when moving toward player
-///   "IsRunning"  (Bool)   — set true for Runner variant
-///   "Attack"     (Trigger)— fired on attack
-///   "Die"        (Trigger)— fired on death
-///   "Hit"        (Trigger)— fired on taking damage
-/// </summary>
-public class AnimatedZombieController : MonoBehaviour
+/// <summary>Runs animated enemy pursuit and attacks against the player.</summary>
+public partial class AnimatedZombieController : MonoBehaviour
 {
-    [Header("Combat Settings")]
-    [SerializeField] private float moveSpeed     = 2.2f;
-    [SerializeField] private float runSpeed      = 4.5f;
-    [SerializeField] private float attackRange   = 1.8f;
-    [SerializeField] private float attackDamage  = 12f;
-    [SerializeField] private float attackCooldown= 1.4f;
-    [SerializeField] private float detectionRange= 55f;
+    [SerializeField] private float moveSpeed = 2.2f;
+    [SerializeField] private float runSpeed = 4f;
+    [SerializeField] private float attackRange = 1.7f;
+    [SerializeField] private float attackDamage = 15f;
+    [SerializeField] private float attackCooldown = 1.5f;
+    [SerializeField] private float attackWindup = 0.42f;
+    [SerializeField] private float attackDuration = 0.86f;
+    [SerializeField] private float detectionRange = 60f;
     [SerializeField] private float rotationSpeed = 8f;
 
-    // ── Variant ────────────────────────────────────────────────────
-    public ZombieType Type { get; private set; }
+    private static readonly int MoveSpeed = Animator.StringToHash("MoveSpeed");
+    private static readonly int CycleOffset = Animator.StringToHash("CycleOffset");
+    private static readonly int Walking = Animator.StringToHash("IsWalking");
+    private static readonly int Running = Animator.StringToHash("IsRunning");
+    private static readonly int Attack = Animator.StringToHash("Attack");
+    private static readonly int Die = Animator.StringToHash("Die");
+    private static readonly int Hit = Animator.StringToHash("Hit");
+
+    private Animator animator;
+    private NavMeshAgent agent;
+    private ZombieHealth health;
+    private PlayerHealth player;
     private float speedMultiplier = 1f;
+    private float nextAttackTime, nextPathUpdate, nextDreadTime, attackEnds;
+    private float gaitVariation = 1f;
+    private float nextSightCheck, noticeUntil, attentionUntil, staggerUntil, nextStagger, contactAt;
+    private Vector3 attentionTarget, patrolCenter;
+    private bool isPatrolling, hitPending;
+    private bool isDead;
+    private bool useNavigation;
+    private bool hasMoveSpeed, hasWalking, hasRunning, hasAttack, hasDie, hasHit;
 
-    // ── Components ─────────────────────────────────────────────────
-    private Animator    animator;
-    private PlayerHealth playerHealth;
-    private Transform   player;
-
-    // ── State ──────────────────────────────────────────────────────
-    private float nextAttackTime;
-    private bool  isDead = false;
-    private float dreadTimer = 0f;
-
-    /// <summary>True when this prefab is a monster (demon/creep) — bigger stop distance + dread aura.</summary>
+    public ZombieType Type { get; private set; }
     public bool IsMonster { get; set; }
-
-    // Animator hashes — cached for performance
-    private static readonly int HashIsWalking = Animator.StringToHash("IsWalking");
-    private static readonly int HashIsRunning  = Animator.StringToHash("IsRunning");
-    private static readonly int HashAttack     = Animator.StringToHash("Attack");
-    private static readonly int HashDie        = Animator.StringToHash("Die");
-    private static readonly int HashHit        = Animator.StringToHash("Hit");
-
-    // ─────────────────────────────────────────────────────────────
-
-    private void Awake()
-    {
-        animator = GetComponent<Animator>() ?? GetComponentInChildren<Animator>();
-        if (animator != null)
-        {
-            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-        }
-    }
-
-    private ZombieHealth cachedHealth;
+    public bool IsNavigating => agent != null && agent.isOnNavMesh;
+    private float StrikeRange => attackRange + (IsMonster ? 1.2f : 0.25f);
 
     private void Start()
     {
-        PlayerHealth ph = FindAnyObjectByType<PlayerHealth>();
-        if (ph != null)
+        player = FindAnyObjectByType<PlayerHealth>();
+        health = GetComponentInParent<ZombieHealth>();
+        if (health == null) health = GetComponentInChildren<ZombieHealth>();
+        if (health != null)
         {
-            playerHealth = ph;
-            player       = ph.transform;
+            health.OnDied += HandleDeath;
+            health.OnHit += HandleHit;
         }
 
-        // Hook death event from ZombieHealth on self, parent, or children
-        cachedHealth = GetComponent<ZombieHealth>() ?? GetComponentInParent<ZombieHealth>() ?? GetComponentInChildren<ZombieHealth>();
-        if (cachedHealth != null)
+        animator = GetComponentInChildren<Animator>();
+        if (animator != null && animator.runtimeAnimatorController != null)
         {
-            cachedHealth.OnDied += HandleZombieDied;
-            cachedHealth.OnHit  += TriggerHit;
+            animator.applyRootMotion = false;
+            foreach (AnimatorControllerParameter parameter in animator.parameters)
+            {
+                hasMoveSpeed |= parameter.nameHash == MoveSpeed && parameter.type == AnimatorControllerParameterType.Float;
+                if (parameter.nameHash == CycleOffset && parameter.type == AnimatorControllerParameterType.Float)
+                    animator.SetFloat(CycleOffset, Random.value);
+                hasWalking |= parameter.nameHash == Walking && parameter.type == AnimatorControllerParameterType.Bool;
+                hasRunning |= parameter.nameHash == Running && parameter.type == AnimatorControllerParameterType.Bool;
+                hasAttack |= parameter.nameHash == Attack && parameter.type == AnimatorControllerParameterType.Trigger;
+                hasDie |= parameter.nameHash == Die && parameter.type == AnimatorControllerParameterType.Trigger;
+                hasHit |= parameter.nameHash == Hit && parameter.type == AnimatorControllerParameterType.Trigger;
+            }
+        }
+
+        SetupPerformance();
+        if (hasMoveSpeed)
+            gaitVariation = Random.Range(0.92f, 1.08f);
+
+        useNavigation = FindAnyObjectByType<ProceduralMapGenerator>() != null;
+        if (useNavigation && NavMesh.SamplePosition(transform.position, out NavMeshHit spawn, 0.7f, NavMesh.AllAreas))
+        {
+            transform.position = spawn.position;
+            if (!TryGetComponent(out agent))
+                agent = gameObject.AddComponent<NavMeshAgent>();
+            agent.radius = IsMonster ? 0.62f : 0.38f;
+            agent.height = IsMonster ? 2.2f : 1.8f;
+            agent.speed = MovementSpeed;
+            agent.acceleration = hasMoveSpeed ? 5f : 10f;
+            agent.avoidancePriority = Random.Range(35, 66);
+            agent.stoppingDistance = Mathf.Max(0.25f, StrikeRange - 0.35f);
+            agent.updateRotation = false;
         }
     }
 
     private void OnDestroy()
     {
-        if (cachedHealth != null)
+        if (health == null) return;
+        health.OnDied -= HandleDeath;
+        health.OnHit -= HandleHit;
+    }
+
+    public void Configure(ZombieType type, float speedMult, float damageMult)
+    {
+        Type = type;
+        speedMultiplier = speedMult;
+        attackDamage *= damageMult;
+    }
+
+    private float MovementSpeed
+    {
+        get
         {
-            cachedHealth.OnDied -= HandleZombieDied;
-            cachedHealth.OnHit  -= TriggerHit;
+            bool runner = Type == ZombieType.Runner;
+            float limit = hasMoveSpeed ? (runner ? runSpeed * 1.16f : moveSpeed * 1.20f) : 7f;
+            return Mathf.Min((runner ? runSpeed : moveSpeed) * speedMultiplier * gaitVariation, limit);
         }
     }
 
-    private void HandleZombieDied(ZombieHealth zh) => TriggerDeath();
+    public void SetPatrol(Vector3 center)
+    {
+        patrolCenter = center;
+        isPatrolling = true;
+    }
+
+    public void HearNoise(Vector3 position, float range)
+    {
+        if (isDead || (position - transform.position).sqrMagnitude > range * range) return;
+        if (Time.time >= attentionUntil) noticeUntil = Time.time + 0.31f;
+        attentionTarget = position;
+        attentionUntil = Time.time + 6f;
+    }
 
     private void Update()
     {
-        if (isDead || player == null || playerHealth == null) return;
-        if (playerHealth.IsDead)
+        if (isDead || player == null) return;
+        Vector3 toPlayer = player.transform.position - transform.position;
+        float distance = toPlayer.magnitude;
+        if (player.IsDead)
         {
-            SetMoving(false);
+            StopMovement();
             return;
         }
 
-        Vector3 delta    = player.position - transform.position;
-        delta.y          = 0f;
-        float dist       = delta.magnitude;
-
-        if (dist > detectionRange)
+        if (isPatrolling && Time.time >= nextSightCheck)
         {
-            SetMoving(false);
+            nextSightCheck = Time.time + 0.15f;
+            if (CanSeePlayer(toPlayer, distance))
+                HearNoise(player.transform.position, detectionRange);
+        }
+
+        bool interested = !isPatrolling || Time.time < attentionUntil;
+        Vector3 target = isPatrolling ? (interested ? attentionTarget : patrolCenter) : player.transform.position;
+        UpdatePerformanceTarget(interested ? target : transform.position + transform.forward * 2f, interested);
+
+        if (Time.time < staggerUntil || (isPatrolling && interested && Time.time < noticeUntil))
+        {
+            StopMovement();
             return;
         }
 
-        // Rotate toward player
-        if (dist > 0.1f)
+        if (Time.time < attackEnds)
         {
-            Quaternion targetRot = Quaternion.LookRotation(delta.normalized);
-            transform.rotation = Quaternion.Slerp(transform.rotation, targetRot,
-                Time.deltaTime * rotationSpeed);
+            StopMovement();
+            if (hitPending && HasReachedAttackContact())
+            {
+                hitPending = false;
+                DealDamage();
+            }
+            return;
         }
+        hitPending = false;
 
-        // Monsters are big — stop further back so they don't clip into the camera
-        float stopRange  = attackRange + (IsMonster ? 1.0f : 0.2f);
-        float hitRange   = attackRange + (IsMonster ? 1.2f : 0.3f);
-
-        if (dist <= hitRange)
+        if (distance <= detectionRange && CanHitPlayer())
         {
-            SetMoving(false);
-            TryAttack();
+            StopMovement();
+            Face(toPlayer);
+            if (Time.time >= nextAttackTime && Vector3.Dot(transform.forward, toPlayer.normalized) > 0.45f)
+            {
+                nextAttackTime = Time.time + attackCooldown;
+                attackEnds = Time.time + Mathf.Max(attackDuration, attackWindup + 0.15f);
+                contactAt = Time.time + attackWindup;
+                hitPending = true;
+                if (hasAttack) animator.SetTrigger(Attack);
+            }
+        }
+        else if (IsNavigating && (isPatrolling || distance <= detectionRange))
+        {
+            agent.isStopped = false;
+            agent.speed = interested ? MovementSpeed : Mathf.Min(0.86f, MovementSpeed);
+            if (Time.time >= nextPathUpdate)
+            {
+                nextPathUpdate = Time.time + 0.25f;
+                if (NavMesh.SamplePosition(target, out NavMeshHit destination, 2.5f, NavMesh.AllAreas))
+                    agent.SetDestination(destination.position);
+                else
+                    agent.ResetPath();
+            }
+            Vector3 velocity = Vector3.ProjectOnPlane(agent.velocity, Vector3.up);
+            Face(velocity.sqrMagnitude > 0.025f ? velocity : agent.desiredVelocity);
+            SetMoving(velocity.magnitude);
+        }
+        else if (!useNavigation && distance <= detectionRange)
+        {
+            toPlayer.y = 0f;
+            Face(toPlayer);
+            transform.position += toPlayer.normalized * MovementSpeed * Time.deltaTime;
+            SetMoving(MovementSpeed);
         }
         else
-        {
-            SetMoving(true);
-            float speed = Type == ZombieType.Runner ? runSpeed : moveSpeed;
-            transform.position += delta.normalized * speed * speedMultiplier * Time.deltaTime;
-        }
+            StopMovement();
 
-        // Dread pulse: monsters nearby tighten the atmosphere (throttled)
-        dreadTimer -= Time.deltaTime;
-        if (IsMonster && dist < 14f && dreadTimer <= 0f)
+        if (IsMonster && distance < 14f && Time.time >= nextDreadTime)
         {
-            dreadTimer = 0.4f;
-            HorrorPostProcessing.RegisterDread(dist);
+            nextDreadTime = Time.time + 0.4f;
+            HorrorPostProcessing.RegisterDread(distance);
         }
     }
 
-    // ─────────────────────────────────────────────────────────────
-    //  PUBLIC CONFIG
-    // ─────────────────────────────────────────────────────────────
-
-    /// <summary>Call from ZombieSpawner right after Instantiate.</summary>
-    public void Configure(ZombieType type, float speedMult, float damageMult)
+    private bool HasReachedAttackContact()
     {
-        Type            = type;
-        speedMultiplier = speedMult;
-        attackDamage   *= damageMult;
-
-        if (type == ZombieType.Runner)
+        if (hasMoveSpeed && hasAttack)
         {
-            if (animator != null) animator.SetBool(HashIsRunning, true);
+            AnimatorStateInfo state = animator.GetCurrentAnimatorStateInfo(0);
+            if (state.IsName("Attack")) return state.normalizedTime >= attackWindup;
         }
+        return Time.time >= contactAt + (hasMoveSpeed ? 0.14f : 0f);
     }
 
-    // ─────────────────────────────────────────────────────────────
-    //  ANIMATOR HELPERS
-    // ─────────────────────────────────────────────────────────────
-
-    private void SetMoving(bool moving)
+    private bool CanSeePlayer(Vector3 delta, float distance)
     {
-        if (animator == null) return;
-        animator.SetBool(HashIsWalking, moving);
+        if (distance > detectionRange || (distance > 5f && Vector3.Dot(transform.forward, delta.normalized) < 0.05f))
+            return false;
+        Vector3 eyes = transform.position + Vector3.up * 1.58f;
+        Vector3 target = player.transform.position + Vector3.up * 0.30f;
+        return !Physics.Linecast(eyes, target, out RaycastHit hit, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
+            || hit.collider.GetComponentInParent<PlayerHealth>() == player;
     }
 
-    private void TryAttack()
+    private bool CanHitPlayer()
     {
-        if (Time.time < nextAttackTime) return;
-        nextAttackTime = Time.time + attackCooldown;
-
-        if (animator != null) animator.SetTrigger(HashAttack);
-
-        // Damage after brief delay (matches animation wind-up)
-        Invoke(nameof(DealDamage), 0.4f);
+        Vector3 origin = transform.position + Vector3.up * 1.05f;
+        Vector3 target = player.transform.position;
+        if ((target - origin).sqrMagnitude > StrikeRange * StrikeRange) return false;
+        return !Physics.Linecast(origin, target, out RaycastHit hit, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
+            || hit.collider.GetComponentInParent<PlayerHealth>() == player;
     }
 
     private void DealDamage()
     {
-        if (isDead || playerHealth == null || playerHealth.IsDead) return;
-        float dist = Vector3.Distance(transform.position, player.position);
-        if (dist <= attackRange * 1.4f)
-            playerHealth.TakeDamage(attackDamage);
+        if (!isDead && player != null && !player.IsDead && CanHitPlayer())
+            player.TakeDamage(attackDamage);
     }
 
-    private void TriggerDeath()
+    private void Face(Vector3 direction)
+    {
+        direction.y = 0;
+        if (direction.sqrMagnitude < 0.0025f) return;
+        transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(direction),
+            Time.deltaTime * rotationSpeed * 28f);
+    }
+
+    private void StopMovement()
+    {
+        if (IsNavigating) agent.isStopped = true;
+        SetMoving(0f);
+    }
+
+    private void SetMoving(float speed)
+    {
+        if (hasMoveSpeed)
+        {
+            animator.SetFloat(MoveSpeed, speed, 0.10f, Time.deltaTime);
+            return;
+        }
+
+        bool moving = speed > 0.24f;
+        if (hasWalking) animator.SetBool(Walking, moving);
+        if (hasRunning) animator.SetBool(Running, moving && Type == ZombieType.Runner);
+    }
+
+    private void HandleHit()
+    {
+        if (isDead || Time.time < nextStagger) return;
+        nextStagger = Time.time + 0.62f;
+        if (hasHit) animator.SetTrigger(Hit);
+        if (!hasMoveSpeed) return;
+
+        staggerUntil = Time.time + 0.24f;
+        nextAttackTime = Mathf.Max(nextAttackTime, Time.time + 0.55f);
+        hitPending = false;
+        SetImpactPose(health != null ? health.LastHitDirection : Vector3.zero);
+        if (hasAttack && Time.time < attackEnds)
+        {
+            animator.ResetTrigger(Attack);
+            animator.CrossFadeInFixedTime("Locomotion", 0.10f);
+            attackEnds = 0f;
+        }
+    }
+
+    private void HandleDeath(ZombieHealth deadZombie)
     {
         if (isDead) return;
         isDead = true;
-        SetMoving(false);
-        if (animator != null) animator.SetTrigger(HashDie);
-
-        // Disable all colliders so dead body doesn't block navigation
-        Collider[] cols = GetComponentsInChildren<Collider>();
-        foreach (var c in cols)
-        {
-            c.enabled = false;
-        }
-
-        // Destroy after death animation (~4.5s)
+        StopMovement();
+        hitPending = false;
+        if (agent != null) agent.enabled = false;
+        if (hasDie) animator.SetTrigger(Die);
+        foreach (Collider collider in GetComponentsInChildren<Collider>())
+            collider.enabled = false;
         Destroy(gameObject, 4.5f);
-    }
-
-    private void TriggerHit()
-    {
-        if (isDead || animator == null) return;
-        animator.SetTrigger(HashHit);
     }
 }

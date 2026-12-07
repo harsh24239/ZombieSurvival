@@ -17,6 +17,7 @@ public static class WeaponEvents
     public static event System.Action<bool> OnAimStateChanged;
     // headshot confirmed
     public static event System.Action OnHeadshotHit;
+    public static event System.Action OnShotFired;
     // name of newly active weapon
     public static event System.Action<string> OnWeaponSwitched;
 
@@ -24,6 +25,7 @@ public static class WeaponEvents
     public static void InvokeReloadStatus(bool reloading)        => OnReloadStatusChanged?.Invoke(reloading);
     public static void InvokeHitTarget(Vector3 point)            => OnHitTarget?.Invoke(point);
     public static void InvokeAimState(bool aiming)               => OnAimStateChanged?.Invoke(aiming);
+    public static void InvokeShot()                              => OnShotFired?.Invoke();
     public static void InvokeHeadshot()                          => OnHeadshotHit?.Invoke();
     public static void InvokeWeaponSwitched(string weaponName)   => OnWeaponSwitched?.Invoke(weaponName);
 }

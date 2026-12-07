@@ -21,11 +21,11 @@ public class ZombieHealth : MonoBehaviour, IDamageable
     public float CurrentHealth => currentHealth;
     public bool IsDead => isDead;
     public int ScoreValue => scoreValue;
+    public Vector3 LastHitDirection { get; private set; }
 
     private void Awake()
     {
         currentHealth = maxHealth;
-        CacheRenderers();
     }
 
     private void CacheRenderers()
@@ -63,15 +63,17 @@ public class ZombieHealth : MonoBehaviour, IDamageable
 
         float finalDamage = isHeadshot ? damage * 2.5f : damage;
         currentHealth -= finalDamage;
+        LastHitDirection = hitDirection;
         OnHit?.Invoke();
         OnZombieHitGlobal?.Invoke(this, isHeadshot);
 
-        TriggerHitFlash();
+        bool animated = GetComponentInChildren<AnimatedZombieController>() != null;
+        if (!animated) TriggerHitFlash();
         FloatingDamageText.Spawn(transform.position, finalDamage, isHeadshot);
-        GetComponent<HumanoidZombieBuilder>()?.TriggerHitFlinch();
+        if (TryGetComponent(out HumanoidZombieBuilder builder)) builder.TriggerHitFlinch();
 
         // Apply hit knockback
-        if (hitDirection != Vector3.zero)
+        if (hitDirection != Vector3.zero && !animated)
         {
             transform.position += hitDirection.normalized * (isHeadshot ? 0.35f : 0.15f);
         }
@@ -86,6 +88,7 @@ public class ZombieHealth : MonoBehaviour, IDamageable
 
     private void TriggerHitFlash()
     {
+        if (renderers == null) CacheRenderers();
         if (renderers == null || renderers.Length == 0) return;
 
         if (flashCoroutine != null)
@@ -126,7 +129,7 @@ public class ZombieHealth : MonoBehaviour, IDamageable
 
         Debug.Log("Zombie died");
 
-        AnimatedZombieController animCtrl = GetComponent<AnimatedZombieController>() ?? GetComponentInChildren<AnimatedZombieController>();
+        AnimatedZombieController animCtrl = GetComponentInChildren<AnimatedZombieController>();
         if (animCtrl == null)
         {
             Destroy(gameObject);
